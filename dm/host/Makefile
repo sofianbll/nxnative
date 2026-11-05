@@ -1,4 +1,5 @@
 # Game profile (dm/games/<id>/): the host is built for it (make GAME=base game title ID, required: there is no default game). game_profile.h is generated from game.tsv into gen/<id>/; the chain version header dmsh_chain.h (one for every game) lives in dm/gfx/nvn
+# The NSP pipeline passes PYTHON explicitly and iOS/tools pass DM_PYTHON; direct make uses PATH python3 by default.
 PYTHON ?= $(or $(DM_PYTHON),python3)
 # without GAME only clean passes; anything else (a bare make too, whose default goal is the host) stops and lists the profiles
 ifeq ($(strip $(GAME)),)
