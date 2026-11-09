@@ -793,3 +793,7 @@ run: online-policy
 
 # loader.c includes the frame step's header (FSTEP_UNIT_OFF, nvn_fstep_target_put)
 $(B)/t_symbols $(B)/t_nro: ../../gfx/nvn/nvn_fstep.h
+
+run: $(B)/t_stick_deadzone
+$(B)/t_stick_deadzone: t_stick_deadzone.c ../stick_deadzone.h ../dm_input.h | $(B)
+	$(CLANG) -O1 -Wall -Werror -o $@ t_stick_deadzone.c
