@@ -459,6 +459,10 @@ static void t_vibration(void) {
     CHECK(vibration_calls == 1 && vibration[0].motor[0].amplitude_low == 0.3f && vibration[0].motor[1].amplitude_low == 0.8f,
           "handheld JoyDual handles drive left and right motors in handheld mode");
     g_mode = 1;
+    h_hid_VibForceBegin(); h_hid_VibForceEnd();
+    h_hid_SysBeginPermitVib(); h_hid_SysEndPermitVib(); h_hid_SysPermitVib(1);
+    CHECK(h_hid_DetailBeginPermitVib() == RES_OK && h_hid_DetailEndPermitVib() == RES_OK && h_hid_DetailPermitVib(1) == RES_OK,
+          "forced/permit vibration session hooks succeed without hid service");
 }
 
 static void t_joycon_vibration_lifetime(void) {
