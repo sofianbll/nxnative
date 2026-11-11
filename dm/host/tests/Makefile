@@ -126,6 +126,7 @@ run: $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_siz
 	$(B)/t_symbols
 	$(B)/t_gates
 	$(B)/t_server_environment
+	$(B)/t_stick_deadzone
 run: $(B)/t_nro
 run: $(B)/t_album
 $(B)/t_album: t_album.c ../hle_album.c ../hle.h ../dm.h $(GAME_H) | $(B)
@@ -795,5 +796,5 @@ run: online-policy
 $(B)/t_symbols $(B)/t_nro: ../../gfx/nvn/nvn_fstep.h
 
 run: $(B)/t_stick_deadzone
-$(B)/t_stick_deadzone: t_stick_deadzone.c ../stick_deadzone.h ../dm_input.h | $(B)
-	$(CLANG) -O1 -Wall -Werror -o $@ t_stick_deadzone.c
+$(B)/t_stick_deadzone: t_stick_deadzone.c ../stick_deadzone.h ../hle_hid.c ../motion_fusion.h ../hle_haptics.c ../hle_haptics.h ../hle_bigstack.c ../dm_input.h ../hle.h ../dm.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_stick_deadzone.c ../hle_haptics.c ../hle_bigstack.c
