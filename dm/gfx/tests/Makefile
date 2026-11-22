@@ -92,6 +92,14 @@ t_mtl_init: t_mtl_init.m $(MTL_T_DEP)
 check_t_mtl_init: t_mtl_init
 	./t_mtl_init
 	DM_TEST_NO_METAL4=1 ./t_mtl_init
+t_mtl_concurrent_compile: t_mtl_concurrent_compile.m ../metal/mtl_backend.m ../metal/mtl_backend.h $(MTL_T_DEP)
+	clang $(CFLAGS) -fobjc-arc -o $@ t_mtl_concurrent_compile.m ../metal/mtl_backend.m $(MTL_T_SRC) $(FW)
+.PHONY: check_t_mtl_concurrent_compile
+check_t_mtl_concurrent_compile: t_mtl_concurrent_compile
+	env -u DM_MTL_MAX_CONCURRENT_COMPILE ./t_mtl_concurrent_compile
+	DM_MTL_MAX_CONCURRENT_COMPILE=0 ./t_mtl_concurrent_compile
+	env -u DM_MTL_MAX_CONCURRENT_COMPILE ./t_mtl_concurrent_compile --backend
+	DM_MTL_MAX_CONCURRENT_COMPILE=0 ./t_mtl_concurrent_compile --backend
 t_nvn: t_nvn.c ../nvn/hle_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(GFX_H)
 	clang $(CFLAGS) -DDM_TEST_NVN_SDK -fobjc-arc -o $@ t_nvn.c ../../host/crash.c ../../host/hle_bigstack.c t_host_stubs.c $(GFX) $(FW)
 t_nvn_accel: t_nvn_accel.m $(MTL_T_DEP)

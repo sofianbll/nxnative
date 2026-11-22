@@ -1130,6 +1130,14 @@ static void mtl_init_once(void) {
     g_dev = MTLCreateSystemDefaultDevice();
     if (!g_dev) MDIE("no Metal device");
     if (!g_dev.hasUnifiedMemory) MDIE("needs a unified-memory device (zero-copy memory pools)");
+#if TARGET_OS_OSX
+    if (@available(macOS 13.3, *)) {
+        if ([g_dev respondsToSelector:@selector(setShouldMaximizeConcurrentCompilation:)]) {
+            const char *mc = getenv("DM_MTL_MAX_CONCURRENT_COMPILE");
+            g_dev.shouldMaximizeConcurrentCompilation = (!mc || !*mc || atoi(mc) != 0);
+        }
+    }
+#endif
     mem_pressure_start();
     g_q = [g_dev newCommandQueue];
     g_present_readbacks = dispatch_group_create();
