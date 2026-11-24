@@ -1049,6 +1049,12 @@ class App(unittest.TestCase):
                         published = cloud / TID / 'save.dmsync'
                         self.assertEqual(published.exists(), not known)
                         published.unlink(missing_ok=True)
+            base.write_text(f"base\t{'a' * 32}\n")
+            p = self.launch(DM_SAVE=str(save), DM_SAVE_SYNC=str(cloud), DM_SAVE_SYNC_CHOICE='ask')
+            p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 7)
+            self.assertEqual(self.host_run().get('DM_SAVE_SYNC_CHOICE'), 'offline')   # ask does not grant consent
+            self.assertFalse((cloud / TID / 'save.dmsync').exists())
 
     def test_missing_data(self):
         broken = self.tmp / 'Broken.app'; shutil.rmtree(broken, ignore_errors=True)

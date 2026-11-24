@@ -336,7 +336,7 @@ int main(int argc, char **argv) {
     if (shown == 2) saved_choices();
     cloud_saves_folder();
     const char *sync = getenv("DM_SAVE_SYNC"), *choice = getenv("DM_SAVE_SYNC_CHOICE");
-    if (shown == 2 && sync && *sync && strcmp(sync, "0") && (!choice || !*choice)) dm_mac_save_check_without_question();
+    if (shown == 2 && sync && *sync && strcmp(sync, "0") && (!choice || !*choice || !strcmp(choice, "ask"))) dm_mac_save_check_without_question();
     microphone_at_launch();
     setenv("DM_ROOT", sup, 0); setenv("DM_ROMFS", romfs, 0); setenv("DM_TEMP", temp, 0);
     snprintf(p, sizeof p, "%s/Pictures/nxnative/%s", home, id); setenv("DM_ALBUM_DIR", p, 0);   // local album screenshots (hle_album.c); created lazily on first save
