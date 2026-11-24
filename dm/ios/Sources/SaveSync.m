@@ -53,28 +53,13 @@ int front_save_sync_fetch(const char *cloud, const char *local) {
     }
 }
 
-int front_save_sync_store(const char *local, const char *cloud) {
+int front_save_sync_store(const char *local, const char *cloud, const char *compared) {
     @autoreleasepool {
-        NSFileManager *fm = [NSFileManager new];
         NSURL *dst = [NSURL fileURLWithPath:@(cloud)];
-        NSString *src = @(local);
         __block int r = 0;
         NSError *error = nil;
-        [[[NSFileCoordinator alloc] initWithFilePresenter:nil] coordinateWritingItemAtURL:dst options:NSFileCoordinatorWritingForReplacing error:&error byAccessor:^(NSURL *u) {
-            // Beside it under a .nosync name (iCloud Drive does not upload those), then renamed over it: iCloud sees one whole new file
-            NSString *part = [u.path stringByAppendingFormat:@".%d.nosync", (int)getpid()];
-            NSError *e = nil;
-            [fm removeItemAtPath:part error:nil];
-            if (![fm copyItemAtPath:src toPath:part error:&e]) {
-                fprintf(stderr, "[dm] [RED] save sync: writing beside %s failed: %s\n", cloud, e.localizedDescription.UTF8String ?: "no reason given");
-                return;
-            }
-            if (rename(part.fileSystemRepresentation, u.fileSystemRepresentation)) {
-                fprintf(stderr, "[dm] [RED] save sync: replacing %s failed (errno=%d)\n", cloud, errno);
-                [fm removeItemAtPath:part error:nil];
-                return;
-            }
-            r = 1;
+        [[[NSFileCoordinator alloc] initWithFilePresenter:nil] coordinateWritingItemAtURL:dst options:compared ? NSFileCoordinatorWritingForReplacing : 0 error:&error byAccessor:^(NSURL *u) {
+            r = ss_store_cloud(local, u.fileSystemRepresentation, compared);
         }];
         if (error) fprintf(stderr, "[dm] [RED] save sync: writing %s to the cloud failed: %s\n", cloud, error.localizedDescription.UTF8String ?: "no reason given");
         return r;

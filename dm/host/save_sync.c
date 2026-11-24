@@ -34,6 +34,7 @@
 enum { HDR = 8 + 4 + 4 + SS_HASH + 8 + 24 + 64, ENT = 24, CHUNK = 1 << 16 };   // header bytes, entry header bytes, the copy buffer
 static const char MAGIC[8] __attribute__((nonstring)) = "DMSYNC1\n", END[8] __attribute__((nonstring)) = "DMSYNCE\n";
 static const char *const FOLDERS[2] = {"save", "save_device"};   // their names in a packed save; on disk DM_SAVE and DM_SAVE_device (hle_fs.c h_fs_MountDeviceSave)
+static _Thread_local const _Atomic int *exit_cancelled;
 
 // ---------- files ----------
 static void folder_path(const char *save, int i, char *out, size_t n) { snprintf(out, n, i ? "%s_device" : "%s", save); }
@@ -260,7 +261,12 @@ done:
 
 ss_way ss_decide(const char *local, const char *base, const char *remote, int64_t local_saved, int64_t remote_saved, int ask, int *both) {
     *both = 0;
-    if (!*remote) return *local ? SS_PUSH : SS_KEEP;           // nothing in the cloud
+    if (!*remote && !*local) return SS_KEEP;                    // no save anywhere
+    if (!*remote && !*base) return SS_PUSH;                     // nothing in the cloud, and this device never synced
+    if (!*remote) {                                             // nothing in the cloud, though this device synced a save there: removed, or not listed yet
+        *both = 1;                                              // (iCloud on a folder picked again, after a reinstall): what is there is not known, so it is not taken as none
+        return SS_ASK;                                          // only an explicit create-only choice permits sending
+    }
     if (!strcmp(local, remote)) return SS_KEEP;                 // already the same
     if (!*local) return SS_PULL;                                // nothing here
     if (*base && !strcmp(local, base)) return SS_PULL;          // only the cloud's changed
@@ -273,7 +279,7 @@ ss_way ss_decide(const char *local, const char *base, const char *remote, int64_
 // DM_SAVE_SYNC_CHOICE: what the player chose before the start, after a front end compared the two saves (docs/frontends.md, The cloud saves folder).
 // Any value says the front end asks the player when both changed (then neither replaces the other without a choice); unset, the newer one wins (ss_decide).
 // "ask": no choice yet (the two were the same, or only one side changed, when the front end checked). "cloud:<hash>" brings in the cloud's save with that hash,
-// "local:<hash>" lets this device's replace the cloud's save with that hash ("local:none": the cloud had none), "offline": the cloud could not be read before the start.
+// "local:<hash>" lets this device's replace the cloud's save with that hash ("local:none": the cloud had none), "offline": no syncing for this session.
 // A choice holds only for the save it was made on: when the cloud's has changed since, it is not used (and a save that changed on both sides is replaced on neither)
 typedef enum { CH_NONE, CH_ASK, CH_CLOUD, CH_LOCAL, CH_OFFLINE } choice_kind;
 static choice_kind read_choice(char *hash) {
@@ -282,11 +288,13 @@ static choice_kind read_choice(char *hash) {
     if (!strcmp(v, "ask")) return CH_ASK;
     if (!strcmp(v, "offline")) return CH_OFFLINE;
     choice_kind k = !strncmp(v, "cloud:", 6) ? CH_CLOUD : !strncmp(v, "local:", 6) ? CH_LOCAL : CH_NONE;
-    const char *h = v + 6;
-    if (k == CH_LOCAL && !strcmp(h, "none")) return k;
-    if (k != CH_NONE && strlen(h) == SS_HASH && strspn(h, "0123456789abcdef") == SS_HASH) { memcpy(hash, h, SS_HASH + 1); return k; }
-    SRED("DM_SAVE_SYNC_CHOICE=%s is not a choice (ask, cloud:<hash>, local:<hash>, local:none, offline): ignored, the newer save wins", v);
-    return CH_NONE;
+    if (k != CH_NONE) {
+        const char *h = v + 6;
+        if (k == CH_LOCAL && !strcmp(h, "none")) return k;
+        if (strlen(h) == SS_HASH && strspn(h, "0123456789abcdef") == SS_HASH) { memcpy(hash, h, SS_HASH + 1); return k; }
+    }
+    SRED("DM_SAVE_SYNC_CHOICE=%s is not a choice (ask, cloud:<hash>, local:<hash>, local:none, offline): sync is off this session", v);
+    return CH_OFFLINE;
 }
 
 // ---------- the sync state, backups, the cloud's file ----------
@@ -339,15 +347,30 @@ static void prune_backups(const char *save, const char *side, const char *made) 
     free_names(v, k);
 }
 
-// A folder for a save about to be replaced: <save>-backups/<date> <side> (local: this device's, cloud: the cloud's); with prune, the oldest of that side beyond
-// KEEP_BACKUPS go now (a pull prunes once it is complete: a pull that fails keeps the backups it found)
-static int backup_dir(const char *save, const char *side, char *out, size_t n, int prune) {
+// A name for a complete backup: <save>-backups/<date> <side>.
+static int backup_name(const char *save, const char *side, char *out, size_t n) {
     char stamp[32]; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm); strftime(stamp, sizeof stamp, "%Y-%m-%d %H.%M.%S", &tm);
-    snprintf(out, n, "%s-backups/%s %s", save, stamp, side);
-    for (int k = 2; !access(out, F_OK); k++) snprintf(out, n, "%s-backups/%s %s %d", save, stamp, side, k);
-    if (mkdirs(out)) return -1;
-    if (prune) prune_backups(save, side, out);
-    return 0;
+    for (int k = 1;; k++) {
+        int w = k == 1 ? snprintf(out, n, "%s-backups/%s %s", save, stamp, side) : snprintf(out, n, "%s-backups/%s %s %d", save, stamp, side, k);
+        if (w < 0 || (size_t)w >= n) { errno = ENAMETOOLONG; return -1; }
+        if (access(out, F_OK)) return errno == ENOENT ? 0 : -1;
+    }
+}
+
+// The retention list must never see an extraction in progress or one that ran out of space.
+static int backup_bundle(const char *save, const char *side, const char *bundle, ss_meta *unpack, char *kept, size_t n) {
+    char dir[PATH_MAX], part[PATH_MAX], raw[PATH_MAX];
+    if (snprintf(dir, sizeof dir, "%s-backups", save) >= (int)sizeof dir ||
+        snprintf(part, sizeof part, "%s/.partial-XXXXXX", dir) >= (int)sizeof part) { errno = ENAMETOOLONG; return -1; }
+    if (mkdirs(dir) || !mkdtemp(part)) return -1;
+    int r = unpack ? ss_read(bundle, part, unpack) :
+            (snprintf(raw, sizeof raw, "%s/save.dmsync", part) >= (int)sizeof raw ? (errno = ENAMETOOLONG, -1) : rename(bundle, raw));
+    if (!r && !backup_name(save, side, kept, n) && !renamex_np(part, kept, RENAME_EXCL)) {
+        prune_backups(save, side, kept);
+        return 0;
+    }
+    int e = errno; rm_tree(part); errno = e;
+    return -1;
 }
 
 // A DM_SAVE_SYNC value → <folder>/<title ID>/save.dmsync; 0 when sync is off
@@ -356,14 +379,8 @@ static int cloud_path(const char *v, const char *title, char *out, size_t n) {
     if (!v || !*v || !strcmp(v, "0")) return 0;
     if (!strcmp(v, "icloud")) {
 #if TARGET_OS_OSX
-        const char *home = getenv("HOME"); char drive[PATH_MAX]; struct stat st;
-        snprintf(drive, sizeof drive, "%s/Library/Mobile Documents/com~apple~CloudDocs", home ? home : "");
-        if (!home || stat(drive, &st)) {
-            if (errno == EPERM || errno == EACCES) SLOG("off: this app may not open iCloud Drive (System Settings > Privacy & Security > Files and Folders)");
-            else SLOG("off: iCloud Drive is not on for this Mac (no %s)", drive);
-            return 0;
-        }
-        snprintf(dir, sizeof dir, "%s/nxnative Saves", drive);
+        const char *home = getenv("HOME");
+        if (!home || !*home || snprintf(dir, sizeof dir, "%s/Library/Mobile Documents/com~apple~CloudDocs/nxnative Saves", home) >= (int)sizeof dir) return 0;
 #else
         SLOG("off: DM_SAVE_SYNC=icloud is the Mac's iCloud Drive folder; on this device, choose the folder in the launcher (Cloud saves)");
         return 0;
@@ -378,13 +395,39 @@ static int cloud_path(const char *v, const char *title, char *out, size_t n) {
     return snprintf(out, n, "%s/%s/save.dmsync", dir, id) < (int)n;
 }
 static int cloud_file(const char *title, char *out, size_t n) { return cloud_path(getenv("DM_SAVE_SYNC"), title, out, n); }
+static int is_icloud(const char *v) { return v && !strcmp(v, "icloud"); }
+
+static int cloud_available(int check_drive) {
+#if TARGET_OS_OSX
+    if (check_drive) {
+        const char *home = getenv("HOME"); char drive[PATH_MAX]; struct stat st;
+        if (!home || snprintf(drive, sizeof drive, "%s/Library/Mobile Documents/com~apple~CloudDocs", home) >= (int)sizeof drive) return 0;
+        if (stat(drive, &st)) {
+            if (errno == EPERM || errno == EACCES) SLOG("off: this app may not open iCloud Drive (System Settings > Privacy & Security > Files and Folders)");
+            else SLOG("off: iCloud Drive is not on for this Mac (no %s)", drive);
+            return 0;
+        }
+    }
+#else
+    (void)check_drive;
+#endif
+    return 1;
+}
 
 // The platform's fetch, given at most `ms`: a download iCloud never finishes must not hold the game at its first save mount. One that comes too late is dropped.
 // Each fetch writes a file of its own (part: <local>.<pid>-<n>.part), renamed to `local` only by the caller that still waits for it: a fetch that came too late
 // removes its own file and nothing else, so it never writes over or removes what a later attempt fetched to the same `local` (the sender's out/cloud.dmsync)
-typedef struct { pthread_mutex_t mu; pthread_cond_t cv; int done, abandoned, result; char cloud[PATH_MAX], part[PATH_MAX + 32]; } fetch_job;
+enum { FETCH_DISABLED = -2, FETCH_DAMAGED = 2 };
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done, abandoned, result, check_drive, validate;
+    ss_meta meta;
+    char cloud[PATH_MAX], part[PATH_MAX + 32];
+} fetch_job;
 static void *fetch_thread(void *p) {
-    fetch_job *j = p; int r = front_save_sync_fetch(j->cloud, j->part);
+    fetch_job *j = p; int r = cloud_available(j->check_drive) ? front_save_sync_fetch(j->cloud, j->part) : FETCH_DISABLED;
+    if (r == 1 && j->validate && ss_read(j->part, NULL, &j->meta)) r = FETCH_DAMAGED;
     pthread_mutex_lock(&j->mu); j->done = 1; j->result = r; int late = j->abandoned; pthread_cond_signal(&j->cv); pthread_mutex_unlock(&j->mu);
     if (late) { unlink(j->part); pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j); }
     return NULL;
@@ -394,24 +437,37 @@ static void deadline(int ms, struct timespec *ts) {
     ts->tv_sec += ms / 1000; ts->tv_nsec += (long)(ms % 1000) * 1000000;
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
 }
-static int fetch_timed(const char *cloud, const char *local, int ms) {   // front_save_sync_fetch's answer, or -1 at the time limit (or with no thread to wait on)
+static uint64_t monotonic_deadline(int ms) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC) + (uint64_t)ms * 1000000;
+}
+static int wait_until(pthread_cond_t *cv, pthread_mutex_t *mu, uint64_t until) {
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (now >= until) return ETIMEDOUT;
+    uint64_t ns = until - now;
+    struct timespec left = {.tv_sec = (time_t)(ns / 1000000000), .tv_nsec = (long)(ns % 1000000000)};
+    return pthread_cond_timedwait_relative_np(cv, mu, &left);
+}
+static int fetch_timed(const char *cloud, const char *local, int ms, int check_drive, ss_meta *meta) {
     static _Atomic unsigned seq;
     fetch_job *j = calloc(1, sizeof *j); pthread_t t;
     if (!j) return -1;
     pthread_mutex_init(&j->mu, NULL); pthread_cond_init(&j->cv, NULL);
+    j->check_drive = check_drive;
+    j->validate = meta != NULL;
     snprintf(j->cloud, sizeof j->cloud, "%s", cloud); snprintf(j->part, sizeof j->part, "%s.%d-%u.part", local, (int)getpid(), atomic_fetch_add(&seq, 1));
+    uint64_t until = monotonic_deadline(ms);
     int e = pthread_create(&t, NULL, fetch_thread, j);
     if (e) { pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j); SRED("no thread to fetch the cloud's save (error %d)", e); return -1; }   // not fetched on this thread: a download that never finishes would hold the game
     pthread_detach(t);
-    struct timespec ts; deadline(ms, &ts);
     pthread_mutex_lock(&j->mu);
-    while (!j->done && pthread_cond_timedwait(&j->cv, &j->mu, &ts) != ETIMEDOUT) {}
+    while (!j->done && !wait_until(&j->cv, &j->mu, until)) {}
     int r = j->done ? j->result : -1, mine = j->done;
     if (!mine) j->abandoned = 1;   // the thread frees it when it ends
     pthread_mutex_unlock(&j->mu);
     if (mine) {
-        if (r == 1 && rename(j->part, local)) { SRED("cannot put the cloud's save at %s (errno=%d)", local, errno); r = -1; }
-        if (r != 1) unlink(j->part);   // what a fetch that failed left, if anything
+        if (r > 0 && rename(j->part, local)) { SRED("cannot put the cloud's save at %s (errno=%d)", local, errno); r = -1; }
+        if (r <= 0) unlink(j->part);
+        if (r == 1 && meta) *meta = j->meta;
         pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j);
     } else SLOG("the cloud's save did not come within %d s", ms / 1000);
     return r;
@@ -508,7 +564,8 @@ static int pull(const char *save, const char *bundle, ss_meta *r, char *kept, si
         j.had[i] = none ? HAD_NONE : h ? HAD_SAVE : HAD_EMPTY;
         if (j.had[i] == HAD_SAVE) { j.dev[i] = (uint64_t)st.st_dev; j.ino[i] = (uint64_t)st.st_ino; }
     }
-    if ((j.had[0] == HAD_SAVE || j.had[1] == HAD_SAVE) && backup_dir(save, "local", kept, kn, 0)) { e = errno; kept[0] = 0; rm_tree(tmp); errno = e; return -1; }
+    if ((j.had[0] == HAD_SAVE || j.had[1] == HAD_SAVE) &&
+        (backup_name(save, "local", kept, kn) || mkdirs(kept))) { e = errno; kept[0] = 0; rm_tree(tmp); errno = e; return -1; }
     snprintf(j.kept, sizeof j.kept, "%s", kept);
     if (journal_write(save, &j)) { e = errno; if (*kept) rmdir(kept); kept[0] = 0; rm_tree(tmp); errno = e; return -1; }   // nothing of this device's has moved
     for (int i = 0; i < 2; i++) {
@@ -536,7 +593,7 @@ undo:
 // (<save>.sync), or a damaged file (kept first). A cloud save that changed since this device's last sync (another device sent it, or this device never synced) is
 // not replaced: the next start decides between the two (ss_decide: the newer one, or the player's choice when a front end asks).
 // 1 = in step with the cloud, 0 = not: the cloud cannot be read or written now (the next Commit, a flush or the Mac launcher tries again), or it waits for the next start
-static int send_save(const char *save, const char *title, const char *cloud) {
+static int send_save(const char *save, const char *title, const char *cloud, int create_only) {
     char tmp[PATH_MAX], snap[PATH_MAX], packed[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dir[PATH_MAX], kept[PATH_MAX], t[32];
     ss_meta mine, other; int ok = 0, got;
     snprintf(tmp, sizeof tmp, "%s.sync-tmp/out", save); snprintf(snap, sizeof snap, "%s/s", tmp);
@@ -551,11 +608,18 @@ static int send_save(const char *save, const char *title, const char *cloud) {
     }
     if (ss_pack(snap, title, packed, &mine)) { SRED("packing %s failed (errno=%d)", save, errno); goto done; }
     read_base(save, base);
-    if (!mine.files || !strcmp(mine.hash, base)) { ok = 1; goto done; }   // no save yet, or the one already in step
-    if ((got = fetch_timed(cloud, theirs, FETCH_MS)) < 0) { SLOG("the cloud's save %s cannot be read now; sending later", cloud); goto done; }
-    if (got && ss_read(theirs, NULL, &other)) {   // no save can be read from it, so no progress is lost: the file itself is kept, then replaced
-        char raw[PATH_MAX + 16];
-        if (backup_dir(save, "cloud", kept, sizeof kept, 1) || snprintf(raw, sizeof raw, "%s/save.dmsync", kept) >= (int)sizeof raw || rename(theirs, raw)) { SRED("cannot keep the cloud's damaged save before replacing it (errno=%d); not sent", errno); goto done; }
+    if (!mine.files || (!create_only && !strcmp(mine.hash, base))) { ok = !create_only; goto done; }
+    got = fetch_timed(cloud, theirs, FETCH_MS, is_icloud(getenv("DM_SAVE_SYNC")), &other);
+    if (create_only && got != 0) goto conflict;
+    if (got < 0) { SLOG("the cloud's save %s cannot be read now; sending later", cloud); goto done; }
+    if (!got && *base && !create_only) {   // no save in the cloud, though this device synced one there: removed, or not listed yet (iCloud on a folder picked again); the next start decides
+        static _Atomic int gone;
+        if (!atomic_exchange(&gone, 1)) SLOG("not sent: the cloud has no save for this game, though this device synced one there (removed, or not listed yet); the next start decides");
+        goto done;
+    }
+    if (got == FETCH_DAMAGED) {   // no save can be read from it: the file itself is kept, then replaced
+        if (backup_bundle(save, "cloud", theirs, NULL, kept, sizeof kept) ||
+            snprintf(theirs, sizeof theirs, "%s/save.dmsync", kept) >= (int)sizeof theirs) { SRED("cannot keep the cloud's damaged save before replacing it (errno=%d); not sent", errno); goto done; }
         SRED("the cloud's save %s is damaged; this device's replaces it, and the damaged file is kept in %s", cloud, kept);
     }
     else if (got && !strcmp(other.hash, mine.hash)) { write_base(save, mine.hash); ok = 1; goto done; }
@@ -566,20 +630,63 @@ static int send_save(const char *save, const char *title, const char *cloud) {
         goto done;
     }
     snprintf(dir, sizeof dir, "%s", cloud); *strrchr(dir, '/') = 0;
-    if (mkdirs(dir) || front_save_sync_store(packed, cloud) != 1) { SRED("sending to %s failed (errno=%d)", cloud, errno); goto done; }
+    int stored = mkdirs(dir) ? 0 : front_save_sync_store(packed, cloud, got ? theirs : NULL);
+    if (stored < 0) goto conflict;
+    if (!stored) { SRED("sending to %s failed (errno=%d)", cloud, errno); goto done; }
     write_base(save, mine.hash); ok = 1;
     when(mine.saved, t, sizeof t);
     SLOG("sent: %d files, saved %s, to %s", mine.files, t, cloud);
-done:
+    goto done;
+ conflict:
+    SRED("cloud save conflict: the expected state of %s could not be confirmed; nothing sent", cloud);
+    if (backup_bundle(save, "local", packed, &mine, kept, sizeof kept)) SRED("cannot back up the unsent save; the committed save stays in %s", save);
+    else SLOG("the unsent save is backed up in %s", kept);
+ done:
     rm_tree(tmp); *strrchr(tmp, '/') = 0; rmdir(tmp);   // <save>.sync-tmp too, once nothing else is in it (a fetch that came too late may still be)
     return ok;
 }
 
 // ---------- the host: the first mount, the sender, flushes ----------
+// An anonymous file inherited from this launcher, initially empty. A stale on-disk flag must never authorize a new session.
+typedef struct { char save[PATH_MAX], title[24]; } exit_permission;
+
+int save_sync_prepare_exit(const char *temp) {
+    unsetenv(SS_EXIT_FD);
+    char p[PATH_MAX], text[32];
+    if (snprintf(p, sizeof p, "%s/save-exit.XXXXXX", temp) >= (int)sizeof p) return -1;
+    int fd = mkstemp(p);
+    if (fd < 0) return -1;
+    snprintf(text, sizeof text, "%d", fd);
+    if (unlink(p) || setenv(SS_EXIT_FD, text, 1)) { close(fd); return -1; }
+    return fd;
+}
+
+static int exit_fd(void) {
+    const char *text = getenv(SS_EXIT_FD);
+    if (!text || !*text || strspn(text, "0123456789") != strlen(text)) return -1;
+    long fd = strtol(text, NULL, 10);
+    struct stat st;
+    return fd > STDERR_FILENO && fd <= INT_MAX && !fstat((int)fd, &st) && S_ISREG(st.st_mode) && !st.st_nlink ? (int)fd : -1;
+}
+
+void save_sync_forget_exit(void) {
+    int fd = exit_fd();
+    if (fd >= 0) ftruncate(fd, 0);
+}
+
+static void authorize_exit(const char *save, const char *title) {
+    int fd = exit_fd();
+    exit_permission p = {0};
+    if (fd < 0 || strlcpy(p.save, save, sizeof p.save) >= sizeof p.save ||
+        strlcpy(p.title, title, sizeof p.title) >= sizeof p.title) return;
+    if (pwrite(fd, &p, sizeof p, 0) != sizeof p) save_sync_forget_exit();
+}
+
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER, g_mount_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
 static _Atomic int g_on;
 static int g_mounted, g_want, g_busy, g_failed;   // the mount ran; a send asked for without a Commit (the mount found this save newer, a flush); a send running; the last one failed
+static int g_create_only;                         // 1: one local:none attempt; -1: it failed, no more writes this session (owned by sender after mount)
 static uint64_t g_commits, g_sent;                // Commits seen; the Commits the last send covered
 static char g_save[PATH_MAX], g_title[24], g_cloud[PATH_MAX];
 
@@ -597,7 +704,8 @@ static void *sender(void *arg) {
         }
         uint64_t upto = g_commits; g_want = 0; g_busy = 1;
         pthread_mutex_unlock(&g_mu);
-        int ok = send_save(g_save, g_title, g_cloud);
+        int ok = g_create_only >= 0 && send_save(g_save, g_title, g_cloud, g_create_only);
+        if (g_create_only == 1) g_create_only = ok ? 0 : -1;
         pthread_mutex_lock(&g_mu);
         g_busy = 0; g_sent = upto; g_failed = !ok;
         pthread_cond_broadcast(&g_cv);
@@ -618,25 +726,33 @@ static int mount_once(const char *save, const char *title) {
         if (recover(save, &j)) { SRED("this device's save could not be put back (errno=%d): it is not mounted; what is not in %s is kept in %s, and the next start tries again", errno, save, *j.kept ? j.kept : "its backups"); return -1; }
         SLOG("this device's save is back as it was before that pull");
     }
+    choice_kind choice = read_choice(chosen);
+    if (choice == CH_OFFLINE) { SLOG("the player chose to play without syncing this session"); return 0; }
     if (!cloud_file(title, cloud, sizeof cloud)) return 0;
     SLOG("on: %s", cloud);
     snprintf(tmp, sizeof tmp, "%s.sync-tmp", save); snprintf(theirs, sizeof theirs, "%s/in.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d): off", tmp, errno); return 0; }   // rm_tree: what an earlier session left
     if (ss_scan(save, &mine)) { SRED("this device's save %s cannot be read (errno=%d): off", save, errno); return 0; }
     read_base(save, base);
-    choice_kind choice = read_choice(chosen);
-    int got = choice == CH_OFFLINE ? -1 : fetch_timed(cloud, theirs, FETCH_MS), both = 0, failed = 0, pr;
-    if (got > 0 && ss_read(theirs, NULL, &other)) { SRED("the cloud's save %s is damaged: playing on with this device's, which replaces it (the damaged file is kept)", cloud); got = 0; }
+    int failed = 0;
+    if (choice == CH_LOCAL && !*chosen) {
+        // Do not change the base, pull a save that appeared, or let another send reuse this choice.
+        g_create_only = 1; g_want = mine.files != 0;
+        goto start_sender;
+    }
+    int got = fetch_timed(cloud, theirs, FETCH_MS, is_icloud(getenv("DM_SAVE_SYNC")), &other), both = 0, damaged = 0, pr;
+    if (got == FETCH_DISABLED) { rm_tree(tmp); return 0; }
+    if (got == FETCH_DAMAGED) { SRED("the cloud's save %s is damaged: playing on with this device's, which replaces it (the damaged file is kept)", cloud); got = 0; damaged = 1; }
     else if (got > 0 && strcasecmp(other.title, title)) { SRED("the cloud's save %s is %s's, not %s's: not used", cloud, other.title, title); got = -1; }
     if (got < 0) { SLOG("playing on with this device's save; it is not sent until it has been compared with the cloud's"); failed = 1; }
-    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
+    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, damaged ? "" : base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
     // The player's choice, for the save it was made on (the cloud's may have changed between the check and this mount)
     const char *now = got > 0 && other.files ? other.hash : "none";
     if ((choice == CH_CLOUD || choice == CH_LOCAL) && got >= 0 && way != SS_KEEP) {
-        if (strcmp(choice == CH_CLOUD ? chosen : (*chosen ? chosen : "none"), now))   // the way stays ss_decide's: a save that changed on both sides is replaced on neither
+        if (strcmp(chosen, now))   // the way stays ss_decide's: a save that changed on both sides is replaced on neither
             SRED("the cloud's save changed after the player chose (now %s): the choice is not used", now);
         else way = choice == CH_CLOUD ? SS_PULL : SS_PUSH;
-    } else if (choice == CH_OFFLINE) SLOG("the player chose to play with this device's save without the cloud's");
+    }
     switch (way) {
     case SS_PULL:
         when(other.saved, t, sizeof t);
@@ -652,16 +768,25 @@ static int mount_once(const char *save, const char *title) {
         // Over a cloud save that changed since the last sync (the newer of two that both changed, or the player's choice): the start chose against it, so it is kept
         // first and counts as the one last synced; the sender replaces only that one (send_save), not a save another device sends meanwhile
         if (got > 0 && other.files && strcmp(other.hash, base)) {
-            if (backup_dir(save, "cloud", kept, sizeof kept, 1) || ss_read(theirs, kept, &other)) { SRED("cannot keep the cloud's save before replacing it (errno=%d): not sent", errno); failed = 1; break; }
+            if (backup_bundle(save, "cloud", theirs, &other, kept, sizeof kept)) { SRED("cannot keep the cloud's save before replacing it (errno=%d): not sent", errno); failed = 1; break; }
             write_base(save, other.hash);
+        } else if (damaged && *base) {
+            // The cloud's file is damaged: forget the old base so the sender replaces it even if this device's save has not changed since the last sync; a valid cloud save that appears meanwhile is not replaced
+            write_base(save, "");
         }
         when(mine.saved, t, sizeof t); when(other.saved, t2, sizeof t2);
-        SLOG("this device's save (saved %s) %s: it goes to the cloud", t, !got || !other.files ? "is not in the cloud yet" : choice == CH_LOCAL ? "is the player's choice" : both ? "is the newer of two that both changed" : "changed since the last sync");
+        SLOG("this device's save (saved %s) %s: it goes to the cloud", t,
+             damaged ? "replaces the cloud's damaged save"
+             : !got || !other.files ? "is not in the cloud yet" : choice == CH_LOCAL ? "is the player's choice" : both ? "is the newer of two that both changed" : "changed since the last sync");
         if (*kept) SLOG("the cloud's save it replaces (from %s, saved %s) is kept in %s", other.device, t2, kept);
         g_want = 1;
         break;
     case SS_ASK:
         when(other.saved, t, sizeof t); when(mine.saved, t2, sizeof t2);
+        if (!got || !other.files) {
+            SLOG("the cloud has no save for this game, though this device synced one there (removed, or not listed yet): playing locally until the player chooses at the next start");
+            rm_tree(tmp); return 0;
+        }
         SLOG("both changed: the cloud's save (from %s, saved %s) and this device's (saved %s); playing on with this device's, and neither replaces the other until the player chooses at the next start", other.device, t, t2);
         failed = 1;
         break;
@@ -670,6 +795,7 @@ static int mount_once(const char *save, const char *title) {
         else if (!got) SLOG("no save here or in the cloud yet");
         break;
     }
+ start_sender:
     rm_tree(tmp);
     snprintf(g_save, sizeof g_save, "%s", save); upper_title(title, g_title, sizeof g_title); snprintf(g_cloud, sizeof g_cloud, "%s", cloud);
     g_failed = failed;
@@ -677,6 +803,7 @@ static int mount_once(const char *save, const char *title) {
     if (pthread_create(&th, NULL, sender, NULL)) { SRED("cannot start the sender: saves are not sent this session"); return 0; }
     pthread_detach(th);
     atomic_store(&g_on, 1);
+    if (!failed && !(choice == CH_LOCAL && !*chosen)) authorize_exit(save, title);
     return 0;
 }
 
@@ -687,24 +814,26 @@ static int mount_once(const char *save, const char *title) {
 int save_sync_report(const char *save, const char *title, const char *folder, int wait_ms, char *out, size_t n) {
     char dd[PATH_MAX], cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dev[64];
     static _Atomic int seq;
-    ss_meta mine, other; int got = -1, both = 0, same = 1, on;
+    ss_meta mine, other; int got = -1, both = 0, same = 1, damaged = 0, on;
     memset(&other, 0, sizeof other); base[0] = 0;
     if (!save || !*save || !title || !*title || !out || !n) return -1;
     snprintf(dd, sizeof dd, "%s", save); size_t L = strlen(dd); while (L > 1 && dd[L - 1] == '/') dd[--L] = 0;
     if (ss_scan(dd, &mine)) return -1;
     read_base(dd, base);
-    if ((on = cloud_path(folder ? folder : getenv("DM_SAVE_SYNC"), title, cloud, sizeof cloud))) {
+    const char *setting = folder ? folder : getenv("DM_SAVE_SYNC");
+    if ((on = cloud_path(setting, title, cloud, sizeof cloud))) {
         snprintf(tmp, sizeof tmp, "%s.sync-tmp", dd);
         snprintf(theirs, sizeof theirs, "%s/report-%d-%d.dmsync", tmp, (int)getpid(), atomic_fetch_add(&seq, 1));
         if (!mkdirs(tmp)) {
-            got = fetch_timed(cloud, theirs, wait_ms > 0 ? wait_ms : FETCH_MS);
-            if (got > 0 && ss_read(theirs, NULL, &other)) { SRED("the cloud's save %s is damaged", cloud); got = 0; memset(&other, 0, sizeof other); }   // the mount replaces it
+            got = fetch_timed(cloud, theirs, wait_ms > 0 ? wait_ms : FETCH_MS, is_icloud(setting), &other);
+            if (got == FETCH_DISABLED) on = 0;
+            if (got == FETCH_DAMAGED) { SRED("the cloud's save %s is damaged", cloud); got = 0; damaged = 1; }   // the mount replaces it
             unlink(theirs); rmdir(tmp);
         }
         if (got > 0 && strcasecmp(other.title, title)) same = 0;
     }
     pull_journal j; int pending = journal_read(dd, &j) != 0;   // a pull that did not finish: what is in place may be half the cloud's, so no comparison is offered;
-    if (got >= 0 && same && !pending) ss_decide(mine.hash, base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
+    if (got >= 0 && same && !pending) ss_decide(mine.hash, damaged ? "" : base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
     snprintf(dev, sizeof dev, "%s", other.device); for (char *s = dev; *s; s++) if (*s == ' ' || *s == '=') *s = '_';
     int w = snprintf(out, n, "sync=%d cloud=%d local=%s saved=%lld files=%d size=%lld chash=%s csaved=%lld cfiles=%d csize=%lld cdevice=%s sametitle=%d conflict=%d pull=%d",
                      on, on ? got : 0, *mine.hash ? mine.hash : "-", (long long)mine.saved, mine.files, (long long)mine.bytes,
@@ -738,12 +867,118 @@ int save_sync_flush(int timeout_ms) {
 }
 
 int save_sync_after_exit(const char *save, const char *title) {   // save: DM_SAVE, its trailing slashes stripped as h_fs_MountSave strips them (the same <save>.sync and <save>-backups)
-    char cloud[PATH_MAX], dd[PATH_MAX];
-    if (!save || !*save) return 1;
+    char cloud[PATH_MAX], dd[PATH_MAX], chosen[SS_HASH + 1];
+    choice_kind choice = read_choice(chosen);
+    if (!save || !*save || choice == CH_OFFLINE) return 1;
     snprintf(dd, sizeof dd, "%s", save); size_t L = strlen(dd); while (L > 1 && dd[L - 1] == '/') dd[--L] = 0;
     pull_journal j;
     if (journal_read(dd, &j)) { SRED("a pull of the cloud's save did not finish: nothing is sent until the next start puts this device's save back"); return 0; }   // what is in place may be half the cloud's
-    return !cloud_file(title, cloud, sizeof cloud) || send_save(dd, title, cloud);
+    if (!cloud_file(title, cloud, sizeof cloud)) return 1;
+    // Only the host can confirm publication on this one-shot path. The old base is not a receipt.
+    if (choice == CH_LOCAL && !*chosen) return 0;
+    return send_save(dd, title, cloud, 0);
+}
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int done, ok;
+    _Atomic int cancelled;
+    exit_permission paths;
+} exit_job;
+
+static void free_exit_job(exit_job *j) {
+    pthread_cond_destroy(&j->cv);
+    pthread_mutex_destroy(&j->mu);
+    free(j);
+}
+
+static void *exit_thread(void *arg) {
+    exit_job *j = arg;
+    exit_cancelled = &j->cancelled;
+    int ok = !atomic_load(exit_cancelled) && save_sync_after_exit(j->paths.save, j->paths.title);
+    exit_cancelled = NULL;
+    pthread_mutex_lock(&j->mu);
+    int late = atomic_load(&j->cancelled);
+    j->ok = ok; j->done = 1;
+    pthread_cond_signal(&j->cv);
+    pthread_mutex_unlock(&j->mu);
+    if (late) free_exit_job(j);
+    return NULL;
+}
+
+int save_sync_after_host(const char *save, const char *title, int fd, int wait_ms) {
+    exit_permission p;
+    if (fd < 0 || !save || !title || pread(fd, &p, sizeof p, 0) != sizeof p) return 1;
+    size_t n = strlen(save); while (n > 1 && save[n - 1] == '/') n--;
+    if (n >= sizeof p.save || p.save[n] || strncmp(p.save, save, n) ||
+        !memchr(p.title, 0, sizeof p.title) || strcasecmp(p.title, title)) return 1;
+    exit_job *j = calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->paths = p;
+    pthread_mutex_init(&j->mu, NULL);
+    pthread_cond_init(&j->cv, NULL);
+    pthread_t th;
+    uint64_t until = monotonic_deadline(wait_ms > 0 ? wait_ms : SS_EXIT_MS);
+    if (pthread_create(&th, NULL, exit_thread, j)) { free_exit_job(j); return 0; }
+    pthread_detach(th);
+    pthread_mutex_lock(&j->mu);
+    while (!j->done && !wait_until(&j->cv, &j->mu, until)) {}
+    int completed = j->done, ok = completed && j->ok;
+    if (!completed) atomic_store(&j->cancelled, 1);
+    pthread_mutex_unlock(&j->mu);
+    if (completed) free_exit_job(j);
+    return ok;
+}
+
+static FILE *open_displaced(const char *path) {
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return NULL;
+    struct stat st;
+    FILE *f = !fstat(fd, &st) && S_ISREG(st.st_mode) ? fdopen(fd, "rb") : NULL;
+    if (!f) close(fd);
+    return f;
+}
+
+static int same_bytes(const char *p, const char *q) {
+    FILE *a = open_displaced(p), *b = fopen(q, "rb");
+    int same = 0;
+    if (a && b) {
+        char x[CHUNK], y[CHUNK];
+        for (;;) {
+            size_t n = fread(x, 1, sizeof x, a), m = fread(y, 1, sizeof y, b);
+            if (n != m || memcmp(x, y, n) || ferror(a) || ferror(b)) break;
+            if (n < sizeof x) { same = feof(a) && feof(b); break; }
+        }
+    }
+    if (a) fclose(a);
+    if (b) fclose(b);
+    return same;
+}
+
+static int publish_cloud(const char *part, const char *cloud, const char *compared) {
+    if (compared) {
+        // Swap out the file actually at the destination, not just the one we fetched. A crash after the swap leaves that archive recoverable too.
+        struct stat st;
+        if (lstat(cloud, &st)) return errno == ENOENT ? -1 : 0;
+        if (!S_ISREG(st.st_mode)) { errno = EINVAL; return 0; }
+        if (renamex_np(part, cloud, RENAME_SWAP)) return errno == ENOENT ? -1 : 0;
+        if (same_bytes(part, compared)) unlink(part);
+        else SRED("cloud save changed during publication or could not be verified; displaced archive kept at %s", part);
+        return 1;
+    }
+    const char *name = strrchr(cloud, '/');
+    char placeholder[PATH_MAX];
+    if (!name || snprintf(placeholder, sizeof placeholder, "%.*s/.%s.icloud", (int)(name - cloud), cloud, name + 1) >= (int)sizeof placeholder) {
+        errno = ENAMETOOLONG; return 0;
+    }
+    struct stat st;
+    if (!lstat(cloud, &st)) { errno = EEXIST; return -1; }
+    if (errno != ENOENT) return 0;
+    if (!lstat(placeholder, &st)) { errno = EEXIST; return -1; }
+    if (errno != ENOENT) return 0;
+    if (!renamex_np(part, cloud, RENAME_EXCL)) return 1;
+    return errno == EEXIST ? -1 : 0;
 }
 
 // ---------- the platform's parts: these defaults are plain file copies, which the Mac's iCloud Drive takes (it downloads a file a read asks for) ----------
@@ -757,17 +992,23 @@ __attribute__((weak)) int front_save_sync_fetch(const char *cloud, const char *l
 }
 
 // Written beside the cloud file under a .nosync name (iCloud Drive does not upload those) and renamed over it: iCloud sees one whole new file
-__attribute__((weak)) int front_save_sync_store(const char *local, const char *cloud) {
-    char part[PATH_MAX]; snprintf(part, sizeof part, "%s.%d.nosync", cloud, (int)getpid());
+int ss_store_cloud(const char *local, const char *cloud, const char *compared) {
+    char part[PATH_MAX];
+    if (snprintf(part, sizeof part, "%s.conflict-XXXXXX.nosync", cloud) >= (int)sizeof part) { errno = ENAMETOOLONG; return 0; }
     int in = open(local, O_RDONLY); if (in < 0) return 0;
-    int out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (out < 0) { close(in); return 0; }
+    int out = mkstemps(part, sizeof ".nosync" - 1); if (out < 0) { int e = errno; close(in); errno = e; return 0; }
     int r = copy_fd(in, out);
     if (!r && fsync(out)) r = -1;
     close(in);
     if (close(out)) r = -1;
-    if (!r && rename(part, cloud)) r = -1;
-    if (r) unlink(part);
-    return !r;
+    if (!r && exit_cancelled && atomic_load(exit_cancelled)) { errno = ECANCELED; r = -1; }
+    int stored = r ? 0 : publish_cloud(part, cloud, compared);
+    if (stored != 1) { int e = errno; unlink(part); errno = e; }
+    return stored;
+}
+
+__attribute__((weak)) int front_save_sync_store(const char *local, const char *cloud, const char *compared) {
+    return ss_store_cloud(local, cloud, compared);
 }
 
 __attribute__((weak)) int dm_fs_clone_committed(const char *dir, const char *to) { return clonefile(dir, to, 0) ? -1 : 0; }

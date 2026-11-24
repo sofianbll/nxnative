@@ -736,6 +736,46 @@ class Sign(unittest.TestCase):
         self.assertEqual(calls, ['dmhost', 'Game.app'])
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'needs AppKit and Swift')
+class CloudLauncher(unittest.TestCase):
+    def test_hidden_window_preserves_explicit_offline_without_a_report(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir=TEST_ROOT)))
+        app = tmp / 'CloudProbe.app/Contents'
+        (app / 'MacOS').mkdir(parents=True)
+        (app / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='check', DMTitleID=TID)))
+        src = tmp / 'check.swift'
+        src.write_text('''
+import Foundation
+@main struct Probe {
+    static func main() {
+        if !SaveCheck.withoutWindow() { exit(2) }
+        print(getenv("DM_SAVE_SYNC_CHOICE").map { String(cString: $0) } ?? "-")
+    }
+}
+''')
+        hook = tmp / 'report.c'
+        hook.write_text('''
+#include <stdio.h>
+int save_sync_report(const char *save, const char *title, const char *folder, int ms, char *out, size_t n) {
+    fputs("report called\\n", stderr);
+    snprintf(out, n, "sync=1 cloud=0 conflict=0");
+    return 0;
+}
+''')
+        exe = app / 'MacOS/check'
+        obj = tmp / 'report.o'
+        subprocess.run(['xcrun', 'clang', '-c', hook, '-o', obj], check=True)
+        subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(tmp / 'cache'),
+                        '-o', exe, src, *pack_app.swift_sources(), obj], check=True)
+        home = tmp / 'home'
+        home.mkdir()
+        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home), 'DM_SAVE': str(home / 'save'),
+               'DM_SAVE_SYNC': str(tmp / 'synthetic'), 'DM_SAVE_SYNC_CHOICE': 'offline'}
+        proc = subprocess.run([exe], env=env, text=True, capture_output=True, timeout=15, check=True)
+        self.assertEqual(proc.stdout.strip(), 'offline', proc.stderr)
+        self.assertNotIn('report called', proc.stderr)
+
+
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('codesign'), 'needs macOS (clang, codesign, sips, iconutil)')
 class App(unittest.TestCase):
     @classmethod

@@ -23,6 +23,11 @@ private func save_sync_report(_ save: UnsafePointer<CChar>, _ title: UnsafePoint
 enum SaveCheck {
     enum Outcome { case play(String?), retry, cancel }
 
+    static var hasDecision: Bool {
+        guard let value = getenv("DM_SAVE_SYNC_CHOICE").map({ String(cString: $0) }) else { return false }
+        return !value.isEmpty && value != "ask"
+    }
+
     /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread. nil: no report (sync is then left to the host as before)
     static func report() -> SaveSyncReport? {
         // getenv, not ProcessInfo.environment: launcher.c sets DM_SAVE and applies the env files in this process before the window
@@ -82,6 +87,7 @@ enum SaveCheck {
 
     /// With the window off: the check and its question before the game, the app in front only while it asks. false: the player quit
     static func withoutWindow() -> Bool {
+        if hasDecision { return true }
         final class Box: @unchecked Sendable { let lock = NSLock(); var report: SaveSyncReport?; var waiting = false }
         let app = NSApplication.shared
         defer { app.setActivationPolicy(.prohibited) }
@@ -180,6 +186,7 @@ struct LauncherView: View {
 
     /// Play, once the cloud's save is compared with this Mac's: a save that changed on both sides is the player's pick, not the newer file's (SaveCheck)
     private func start() {
+        if SaveCheck.hasDecision { done(true); return }
         check += 1; checking = true
         let mine = check
         DispatchQueue.global(qos: .userInitiated).async {

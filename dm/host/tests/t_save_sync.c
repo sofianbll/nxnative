@@ -21,6 +21,8 @@
 //   (13) a damaged file in the cloud: no save to lose, this device's replaces it and the file is kept in the backups ("cloud")
 //   (14) no front end asks: both changed, the newer one wins at the start (the cloud's: it comes in, this one is kept); the cloud not read at the start and this
 //        device's save newer: not sent that session, the next start sends it and keeps the cloud's in the backups ("cloud")
+//   (17) the cloud shows no save though this device synced one there (removed, wrong folder, or iCloud has not listed it yet): with a front end that asks,
+//        the report says conflict=1 cloud=0, the start sends nothing, nor does the launcher after the host; the player's local:none sends; no front end plays locally
 #include "../hle_fs.c"
 #include <ctype.h>
 #include <sys/wait.h>
@@ -67,13 +69,15 @@ static Result write_save(const char *path, const char *s) {           // create 
 }
 
 enum { NOT_SENT = 64 };   // run(): the flush did not leave the save in step with the cloud
-enum { READABLE, LATE, UNREADABLE };   // run(): the cloud's file all along, only after the save mount (a download that did not come in time), never
+enum { READABLE, LATE, UNREADABLE, REAPPEARS };   // run(): the cloud's file all along, readable only after mount, never readable, or listed only after mount
 // One start of the game on a device: the save mount (the cloud's save comes in), then, with a file, the game writing it and committing, then a flush (the iPhone app
 // going to the background). cloud NULL: sync off; choice: DM_SAVE_SYNC_CHOICE; cf: the cloud's file, made unreadable as `reach` says.
 // Returns the child's failed steps, plus NOT_SENT when the flush did not leave the save in step with the cloud
 static int run(const char *save, const char *cloud, const char *file, const char *value, const char *choice, const char *cf, int reach) {
     fflush(stdout); fflush(stderr);
-    if (reach != READABLE) chmod(cf, 0);
+    char hidden[1500];
+    if (reach == REAPPEARS) { snprintf(hidden, sizeof hidden, "%s.hidden", cf); if (rename(cf, hidden)) return 98; }
+    else if (reach != READABLE) chmod(cf, 0);
     pid_t p = fork();
     if (!p) {
         setenv("DM_SAVE", save, 1);
@@ -81,12 +85,13 @@ static int run(const char *save, const char *cloud, const char *file, const char
         if (choice) setenv("DM_SAVE_SYNC_CHOICE", choice, 1); else unsetenv("DM_SAVE_SYNC_CHOICE");
         int bad = h_fs_MountSave("save", NULL) != RES_OK;
         if (reach == LATE) chmod(cf, 0644);
+        if (reach == REAPPEARS) bad += rename(hidden, cf) != 0;
         if (file) { char gp[256]; snprintf(gp, sizeof gp, "save:/%s", file); bad += write_save(gp, value) != RES_OK; bad += h_fs_Commit("save") != RES_OK; }
         if (cloud && save_sync_flush(10000) != 1) bad += NOT_SENT;
         fflush(stdout); fflush(stderr); _exit(bad);
     }
     int st; waitpid(p, &st, 0);
-    if (reach != READABLE) chmod(cf, 0644);
+    if (reach == LATE || reach == UNREADABLE) chmod(cf, 0644);
     return WIFEXITED(st) ? WEXITSTATUS(st) : 99;
 }
 static int session(const char *save, const char *cloud, const char *file, const char *value) { return run(save, cloud, file, value, NULL, NULL, READABLE); }
@@ -170,6 +175,10 @@ int main(void) {
     CHECK(ss_decide("L", "B", "R", 20, 10, 1, &both) == SS_ASK && both, "a front end asks: both changed, this one newer: ask");
     CHECK(ss_decide("L", "", "R", 20, 10, 1, &both) == SS_ASK && both, "a front end asks: a first sync with a save of its own: ask");
     CHECK(ss_decide("B", "B", "R", 9, 1, 1, &both) == SS_PULL && !both, "a front end asks: only the cloud's changed still comes in");
+    CHECK(ss_decide("B", "B", "", 0, 0, 1, &both) == SS_ASK && both, "a front end asks: no save in the cloud though this device synced one: ask, not send");
+    CHECK(ss_decide("L", "B", "", 0, 0, 1, &both) == SS_ASK && both, "a front end asks: the same with this device's save changed");
+    CHECK(ss_decide("L", "", "", 0, 0, 1, &both) == SS_PUSH && !both, "a front end asks: nothing in the cloud and never synced: send");
+    CHECK(ss_decide("B", "B", "", 0, 0, 0, &both) == SS_ASK && both, "no front end: only an explicit local:none can send over a missing base");
 
     char A[1200], B[1200], cloud[1200], cf[1400], id[24], back[1400];
     snprintf(A, sizeof A, "%s/mac/save", root); snprintf(B, sizeof B, "%s/iphone/save", root); snprintf(cloud, sizeof cloud, "%s/iCloud Drive/nxnative Saves", root);
@@ -278,7 +287,7 @@ int main(void) {
     setenv("DM_SAVE_SYNC", cloud2, 1);
     CHECK(save_sync_after_exit(M, DM_GAME_ID) == 0 && cloud_has(cf2, root, "game.dat", "p1"), "nor does the Mac launcher's send after the host replace it");
     unsetenv("DM_SAVE_SYNC");
-    CHECK(run(M, cloud2, "game.dat", "m3", "offline", cf2, UNREADABLE) == NOT_SENT && same(p, "m3") && cloud_has(cf2, root, "game.dat", "p1"),
+    CHECK(run(M, cloud2, "game.dat", "m3", "offline", cf2, UNREADABLE) == 0 && same(p, "m3") && cloud_has(cf2, root, "game.dat", "p1"),
           "the player plays offline with the cloud unreadable all along: m3 is played, nothing is sent");
     CHECK(run(M, cloud2, NULL, NULL, choice_of("cloud", cf2), NULL, READABLE) == 0 && same(p, "p1"), "with the cloud back, the player chooses the iPhone's: it comes in");
     backup_of(M, "local", back, sizeof back); snprintf(q, sizeof q, "%s/save/game.dat", back);
@@ -295,10 +304,20 @@ int main(void) {
     CHECK(session(N, cloud2, "game.dat", "n2") == 0 && cloud_has(cf2, root, "game.dat", "n2"), "from then on its saves go out");
 
     printf("(13) a damaged file in the cloud\n");
-    put(cf2, "DMSYNC1\nnot a save");
-    CHECK(session(N, cloud2, "game.dat", "n3") == 0 && cloud_has(cf2, root, "game.dat", "n3"), "this device's save replaces it");
-    backup_of(N, "cloud", back, sizeof back); snprintf(q, sizeof q, "%s/save.dmsync", back);
-    CHECK(*back && same(q, "DMSYNC1\nnot a save"), "the damaged file is kept (%s)", back);
+    {   char ln13[2048];
+        put(cf2, "DMSYNC1\nnot a save");
+        CHECK(!save_sync_report(N, DM_GAME_ID, cloud2, 0, ln13, sizeof ln13) && strstr(ln13, "cloud=0 ") && strstr(ln13, "conflict=0"),
+              "a damaged file is not reported as a missing-save conflict (%s)", ln13);
+        CHECK(run(N, cloud2, NULL, NULL, "ask", NULL, READABLE) == 0 && cloud_has(cf2, root, "game.dat", "n2"),
+              "with a front end that asks, this device's unchanged save replaces the damaged file");
+        backup_of(N, "cloud", back, sizeof back); snprintf(q, sizeof q, "%s/save.dmsync", back);
+        CHECK(*back && same(q, "DMSYNC1\nnot a save"), "the damaged file is kept (%s)", back);
+        unlink(q); rmdir(back);
+        put(cf2, "DMSYNC1\nnot a save 2");
+        CHECK(session(N, cloud2, "game.dat", "n3") == 0 && cloud_has(cf2, root, "game.dat", "n3"), "this device's save replaces it");
+        backup_of(N, "cloud", back, sizeof back); snprintf(q, sizeof q, "%s/save.dmsync", back);
+        CHECK(*back && same(q, "DMSYNC1\nnot a save 2"), "the damaged file is kept (%s)", back);
+    }
 
     printf("(14) no front end asks: the newer one wins\n");
     char X[1200], Y[1200], cloud3[1200], cf3[1400];
@@ -405,6 +424,46 @@ int main(void) {
         CHECK(save_sync_after_exit(U, DM_GAME_ID) == 1 && cloud_has(cf5, root, "game.dat", "a2") && CLOUD_DEVICE("d1"), "readable again: both go out");
         unsetenv("DM_SAVE_SYNC");
 #undef CLOUD_DEVICE
+    }
+    printf("(17) no save in the cloud, though this device synced one there\n");
+    {   char W[1200], V[1200], cloud6[1200], cf6[1400], hid[1500], ln6[2048];
+        snprintf(W, sizeof W, "%s/iphone5/save", root); snprintf(V, sizeof V, "%s/mac8/save", root);
+        snprintf(cloud6, sizeof cloud6, "%s/iCloud Drive/Sixth Saves", root); snprintf(cf6, sizeof cf6, "%s/%s/save.dmsync", cloud6, id); snprintf(hid, sizeof hid, "%s.hidden", cf6);
+        mkd(W); mkd(V); mkd(cloud6);
+        snprintf(p, sizeof p, "%s/game.dat", W); put(p, "w1-old");
+        CHECK(session(W, cloud6, NULL, NULL) == 0 && cloud_has(cf6, root, "game.dat", "w1-old"), "the iPhone sends w1-old");
+        CHECK(run(W, cloud6, "game.dat", "offline1", "offline", cf6, REAPPEARS) == 0 &&
+              same(p, "offline1") && cloud_has(cf6, root, "game.dat", "w1-old"),
+              "play without sending: even the identical base reappearing before Commit and flush does not allow sending");
+        put(p, "offline2");
+        setenv("DM_SAVE_SYNC", cloud6, 1); setenv("DM_SAVE_SYNC_CHOICE", "offline", 1);
+        CHECK(save_sync_after_exit(W, DM_GAME_ID) == 1 && cloud_has(cf6, root, "game.dat", "w1-old"),
+              "play without sending: the Mac launcher does not send to a visible base either");
+        unsetenv("DM_SAVE_SYNC_CHOICE"); unsetenv("DM_SAVE_SYNC");
+        // Restore the shared base to continue the original scenario independently of the checks above.
+        put(p, "w1-old"); CHECK(!ss_pack(W, DM_GAME_ID, cf6, &m), "restore the original cloud fixture");
+        CHECK(session(V, cloud6, NULL, NULL) == 0 && session(V, cloud6, "game.dat", "v2-progress") == 0 && cloud_has(cf6, root, "game.dat", "v2-progress"),
+              "the Mac brings it in, plays on and sends v2-progress");
+        rename(cf6, hid);   // the iPhone's app reinstalled, the folder picked again: iCloud has not listed the Mac's file on the iPhone yet
+        CHECK(!save_sync_report(W, DM_GAME_ID, cloud6, 0, ln6, sizeof ln6) && strstr(ln6, "cloud=0 ") && strstr(ln6, "conflict=1") && strstr(ln6, "chash=- "),
+              "the report: no cloud save, and a conflict to ask about (%s)", ln6);
+        CHECK(run(W, cloud6, NULL, NULL, "ask", NULL, READABLE) == 0 && same(p, "w1-old") && !exists(cf6),
+              "the start with a front end that asks: plays this device's, sends nothing over the cloud it could not see");
+        CHECK(run(W, cloud6, "game.dat", "w2", "offline", NULL, READABLE) == 0 && same(p, "w2") && !exists(cf6), "nor does a save during a game played without sending");
+        setenv("DM_SAVE_SYNC", cloud6, 1);
+        CHECK(save_sync_after_exit(W, DM_GAME_ID) == 0 && !exists(cf6), "nor the Mac-style send after the host");
+        unsetenv("DM_SAVE_SYNC");
+        rename(hid, cf6);   // iCloud lists it
+        CHECK(cloud_has(cf6, root, "game.dat", "v2-progress"), "the Mac's progress is still the cloud's");
+        CHECK(run(W, cloud6, NULL, NULL, "ask", NULL, READABLE) == NOT_SENT && same(p, "w2") && cloud_has(cf6, root, "game.dat", "v2-progress"),
+              "the next start sees it: both changed, nothing replaced until the player chooses");
+        CHECK(run(W, cloud6, NULL, NULL, choice_of("cloud", cf6), NULL, READABLE) == 0 && same(p, "v2-progress"), "the player chooses the cloud's: it comes in");
+        rename(cf6, hid);
+        put(p, "w3");
+        CHECK(run(W, cloud6, NULL, NULL, "local:none", NULL, READABLE) == 0 && cloud_has(cf6, root, "game.dat", "w3"), "the player's local:none: this device's save is sent");
+        unlink(hid); unlink(cf6); put(p, "w4");   // the cloud's file removed for good, and this device saves on
+        CHECK(session(W, cloud6, "game.dat", "w5") == 0 && same(p, "w5") && !exists(cf6),
+              "no front end and a known base missing: the game can Commit, but the cloud stays untouched");
     }
     printf("== save sync: %d checks, %d failed ==\n", checks, fails);
     if (!fails) { char c[1200]; snprintf(c, sizeof c, "rm -rf '%s'", root); system(c); }

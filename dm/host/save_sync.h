@@ -3,13 +3,15 @@
 // The folder holds one file per game, <folder>/<title ID>/save.dmsync (a folder named after the title ID is taken as the game's own): the committed save (DM_SAVE and DM_SAVE_device) packed into one file. iCloud replaces a file as a
 // whole but syncs a folder file by file, and a save that is half one device's and half the other's is worse than either.
 // When: the cloud's copy comes in at the game's first save mount (hle_fs.c, before the work directory is cloned from the committed save); the committed save goes out a few
-// seconds after a Commit, on a thread of its own (the game never waits), when the iPhone app goes to the background, and from the Mac launcher once the host has exited.
+// seconds after a Commit, on a thread of its own (the game never waits), when the iPhone app goes to the background, and from the Mac launcher after an authorized mount.
 // Which way: <DM_SAVE>.sync keeps the hash of the save last known to be the same here and in the cloud. Only the cloud's changed: it comes in; only this one changed: it goes out;
 // both changed (played on both without syncing in between, or the first sync of a device that has a save of its own): the start decides. A front end that asks the
 // player (the Mac and iPhone launchers, from save_sync_report below) sets DM_SAVE_SYNC_CHOICE (save_sync.c, read_choice): with no choice, neither replaces the other, the game plays on with this device's and nothing is sent;
-// with one, the chosen save wins. Without DM_SAVE_SYNC_CHOICE the newer one wins. Only the start decides: a send replaces a cloud save only when it is no save, the
+// with one, the chosen save wins. Without DM_SAVE_SYNC_CHOICE the newer one wins when both saves are visible. A missing cloud file with a known base requires
+// an explicit local:none for a one-shot exclusive create. Only the start decides: a send replaces a cloud save only when it is no save, the
 // one last synced, damaged, or the one the start chose against. A cloud that changed since (or that the start could not read) waits for the next start.
-// Every save this replaces, here or in the cloud, is kept first in <DM_SAVE>-backups/<date> <side>; the newest 10 of each side stay.
+// Saves deliberately overridden are kept in <DM_SAVE>-backups/<date> <side> (10 complete backups of each side). A concurrently displaced cloud archive is
+// kept beside the destination with a .nosync suffix if it is not byte-identical to the fetched one.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -34,7 +36,8 @@ int ss_pack(const char *save, const char *title, const char *out, ss_meta *m);
 int ss_read(const char *bundle, const char *into, ss_meta *m);
 typedef enum { SS_KEEP, SS_PULL, SS_PUSH, SS_ASK } ss_way;
 // Which way, from the three hashes ("" for none: no save here, no sync yet, nothing in the cloud). *both = both changed: then SS_ASK when a front end asks the
-// player (`ask`), else the newer one by the times (the same time: this device's)
+// player (`ask`), else the newer one by the times (the same time: this device's). No save in the cloud while this device has a sync base (it synced one there) counts as
+// both changed too: the save may be removed, or not listed yet (iCloud on a folder picked again, after a reinstall), so it is asked about, not sent over at once
 ss_way ss_decide(const char *local, const char *base, const char *remote, int64_t local_saved, int64_t remote_saved, int ask, int *both);
 
 // ---- what a front end asks the player with (docs/frontends.md, The cloud saves folder) ----
@@ -43,9 +46,10 @@ ss_way ss_decide(const char *local, const char *base, const char *remote, int64_
 //   local=<hash|-> saved=<secs> files=<n> size=<bytes> chash=<hash|-> csaved=<secs> cfiles=<n> csize=<bytes> cdevice=<model, e.g. iPhone17,1|-> sametitle=<0|1> conflict=<0|1> pull=<0|1>
 // pull = a pull of the cloud's save did not finish (<save>.pull): what is in place may be half the cloud's, so conflict is 0; the start's mount puts this device's save back first
 // conflict = both changed since the last sync (or this device has never synced and both have a save): the case the front end shows both saves for and answers with
-// DM_SAVE_SYNC_CHOICE=local:<chash> (local:none with no cloud save) or cloud:<chash>, both naming the cloud's save the player chose against; with no conflict it passes `ask`, and with cloud=-1 `offline` (the mount does not wait again).
+// (with cloud=0: the cloud shows no save though this device synced one there; the front end asks before this device's is sent, answering local:none)
+// DM_SAVE_SYNC_CHOICE=local:<chash> (local:none to try to create an absent cloud save) or cloud:<chash>, both naming the cloud's save the player chose against; with no conflict it passes `ask`, and `offline` disables all sync for the session.
 // `save` is the committed save folder (DM_SAVE), `title` the title ID, `folder` the cloud folder as DM_SAVE_SYNC would name it (NULL: DM_SAVE_SYNC itself), and
-// `wait_ms` how long the cloud's file may take to come (<= 0: as long as the mount waits). Blocks that long at most: call it off the main thread.
+// `wait_ms` bounds fetching and validating the cloud copy (<= 0: as long as the mount waits); local save I/O is in addition. Call off the main thread.
 // 0 on success, -1 when the arguments do not fit or this device's save cannot be read
 int save_sync_report(const char *save, const char *title, const char *folder, int wait_ms, char *out, size_t n);
 
@@ -57,13 +61,21 @@ const char *dm_save_title(void);          // the title ID the cloud file is name
 int save_sync_mount(const char *save, const char *title);
 void save_sync_committed(void);           // a Commit went through (hle_fs.c, under its locks: it only wakes the sender)
 int save_sync_flush(int timeout_ms);      // sends now what was committed and not sent (the iPhone app going to the background): 1 = in step with the cloud, 0 = not (yet)
-int save_sync_after_exit(const char *save, const char *title);   // the Mac launcher once the host has exited (a crash included): 1 = in step, 0 = not
+int save_sync_after_exit(const char *save, const char *title);   // synchronous send primitive; use save_sync_after_host from the Mac launcher
+// Private Mac parent/child handoff. An empty/mismatched receipt skips the post-exit attempt; it does not acknowledge a send.
+#define SS_EXIT_FD "NXNATIVE_SAVE_EXIT_FD"
+#define SS_EXIT_MS 10000
+int save_sync_prepare_exit(const char *temp);
+void save_sync_forget_exit(void);         // before exec of another host; it must mount and authorize its own save
+int save_sync_after_host(const char *save, const char *title, int fd, int wait_ms);  // 1 = skipped or in step, 0 = attempted but unconfirmed
 
 // ---- what the platform provides (weak defaults in save_sync.c: plain file copies, which the Mac's iCloud Drive takes) ----
 // Copies the cloud's file to a local one; the iPhone app goes through NSFileCoordinator, which downloads a file iCloud has only listed (SaveSync.m).
 // 1 = copied, 0 = there is none, -1 = failed
 int front_save_sync_fetch(const char *cloud, const char *local);
-// Puts a local file at the cloud path, replacing the file there as a whole. 1 = done
-int front_save_sync_store(const char *local, const char *cloud);
+// Publish a whole archive. `compared` names the fetched snapshot, or NULL for exclusive creation. 1 = published, 0 = failed, -1 = target appeared/disappeared.
+int front_save_sync_store(const char *local, const char *cloud, const char *compared);
+// Stages and publishes; it keeps the displaced file if not byte-identical to `compared`. iOS calls this inside its coordinated write.
+int ss_store_cloud(const char *local, const char *cloud, const char *compared);
 // Clones the committed save folder `dir` to `to` while no Commit can swap it (hle_fs.c takes its lock; the default, with no host running, does not need one). 0 on success
 int dm_fs_clone_committed(const char *dir, const char *to);
