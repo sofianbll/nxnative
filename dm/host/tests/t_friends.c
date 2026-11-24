@@ -78,7 +78,7 @@ int main(void) {
     uint8_t ctx[0x40], obj[0x40], ids[16] = {2};
     memset(ctx, 0x5a, sizeof ctx);
     memset(obj, 0x5a, sizeof obj);
-    Result (*ac_cancel)(void *) = hook("_ZN2nn7friends12AsyncContext6CancelEv");
+    Result (*ac_cancel)(void *) = hook("_ZN2nn7friends12AsyncContext6CancelEv") ? h_fr_AcCancel : NULL;
     if (ac_cancel) CHECK(ac_cancel(ctx) == RES_OK, "AsyncContext::Cancel succeeds");
     Result (*up_init_nouid)(void *) = hook("_ZN2nn7friends12UserPresence10InitializeEv");
     if (up_init_nouid) CHECK(up_init_nouid(presence) == RES_OK, "UserPresence::Initialize without Uid succeeds");

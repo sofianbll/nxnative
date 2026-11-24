@@ -108,7 +108,9 @@ HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContextC2Ev", "owned friends request state"
 HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContextD2Ev", "release friends request state", void, h_fr_AcDtor2, void *self) { dm_nextendo_async_destroy(self); }
 HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContext9GetResultEv", "actual friends request result", Result, h_fr_AcResultMutable, void *self) { return dm_nextendo_async_result(self); }
 HLE_FORCE_WAIT("_ZNK2nn7friends12AsyncContext7HasDoneEPb", "actual friends request completion", Result, h_fr_AcHasDoneConst, void *self,uint8_t *done) { return dm_nextendo_async_done(self,done); }
-HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContext6CancelEv", "cancel a friends request without publishing a late result", Result, h_fr_AcCancel, void *self) { return dm_nextendo_async_cancel(self); }
+HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContext6CancelEv", "cancel a friends request without publishing a late result; offline has nothing to cancel", Result, h_fr_AcCancel, void *self) {
+    return dm_net_nextendo_enabled() ? dm_nextendo_async_cancel(self) : RES_OK;
+}
 HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContextaSEOS1_", "move friends request state and its event lifetime", void *, h_fr_AcMove,void *self,void *other) { return dm_nextendo_async_move(self,other); }
 HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContextC1EOS1_", "move-construct friends request state", void, h_fr_AcMoveCtor,void *self,void *other) { dm_nextendo_async_move(self,other); }
 HLE_FORCE_WAIT("_ZN2nn7friends12AsyncContextC2EOS1_", "move-construct friends request state", void, h_fr_AcMoveCtor2,void *self,void *other) { dm_nextendo_async_move(self,other); }
