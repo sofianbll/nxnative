@@ -38,14 +38,19 @@ static void check_names(const char *save) {
     setenv("DM_NICK", "Launch", 1);
     setenv("DM_USER_1_NAME", "Ignored", 1);
     setenv("DM_USER_2_NAME", "Jos\xc3\xa9 \xe6\x97\xa5 \xf0\x9f\x98\x80", 1);
-    setenv("DM_USER_8_NAME", "Last", 1);
-    char nick[33]; assert(h_acc_GetNick(nick, &u8) == RES_FAIL);  // does not register
+    for (int i = 2; i < DM_USERS; i++) {
+        char key[24], name[12];
+        snprintf(key, sizeof key, "DM_USER_%d_NAME", i + 1);
+        snprintf(name, sizeof name, "Local %d", i + 1);
+        setenv(key, name, 1);
+    }
+    char nick[33]; assert(h_acc_GetNick(nick, &u8) == RES_FAIL);  // names do not register users
     for (mode = DM_NET_OFFLINE; mode <= DM_NET_AUTO; mode++) {
         if (mode == DM_NET_NEXTENDO) continue;
         expect_nick(&k_uid, "Launch"); expect_nick(&u2, "Jos\xc3\xa9 \xe6\x97\xa5 \xf0\x9f\x98\x80");
         choice = 1; assert(h_acc_ShowSel(&out, NULL) == RES_OK && dm_uid_user(&out) == 1);
         assert(!strcmp(shown_nick[0], "Launch") && !strcmp(shown_nick[1], "Jos\xc3\xa9 \xe6\x97\xa5 \xf0\x9f\x98\x80"));
-        assert(!(choices & (1u << 7)));
+        assert(choices == 0x07 && shown == 3);  // fewer registered users than configured names
     }
     mode = DM_NET_AUTO; setenv("DM_NEXTENDO_ROUTES", "/synthetic/unused", 1);
     expect_nick(&k_uid, "Launch"); expect_nick(&u2, "Player 2");
@@ -67,12 +72,21 @@ static void check_names(const char *save) {
     // Use a second synthetic store to cover the last slot without changing the restart fixture.
     char other[1100], registry[1110];
     snprintf(other, sizeof other, "%s.names", save); setenv("DM_SAVE", other, 1);
-    assert(dm_account_create_user(7) == 0); expect_nick(&u8, "Last");
-    choice = 7; assert(h_acc_ShowSel(&out, NULL) == RES_OK && dm_uid_user(&out) == 7);
-    assert(!strcmp(shown_nick[7], "Last"));
+    for (int i = 2; i < DM_USERS; i++) {
+        char key[24], name[12];
+        Uid uid = user_uid(i);
+        snprintf(key, sizeof key, "DM_USER_%d_NAME", i + 1);
+        snprintf(name, sizeof name, "Local %d", i + 1);
+        assert(h_acc_GetNick(nick, &uid) == RES_FAIL);
+        assert(dm_account_create_user(i) == 0);
+        expect_nick(&uid, name);
+        choice = i; assert(h_acc_ShowSel(&out, NULL) == RES_OK && dm_uid_user(&out) == i);
+        assert(!strcmp(shown_nick[i], name));
+        unsetenv(key);
+    }
     snprintf(registry, sizeof registry, "%s.users", other); assert(!unlink(registry));
     setenv("DM_SAVE", save, 1);
-    unsetenv("DM_USER_1_NAME"); unsetenv("DM_USER_2_NAME"); unsetenv("DM_USER_8_NAME");
+    unsetenv("DM_USER_1_NAME"); unsetenv("DM_USER_2_NAME");
 }
 static void expect_image(const Uid *uid, const void *bytes, size_t len) {
     uint64_t got = 0;
