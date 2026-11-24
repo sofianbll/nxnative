@@ -222,12 +222,19 @@ class PackReuse(unittest.TestCase):
         for n in ('main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv', 'nextendo.key'): (online / n).write_text(n)
         code = self.tmp / 'patched/codemods'; code.mkdir(); (code / 'main.patched.bin').write_bytes(b'user mod')
         self.args.nextendo_services = str(profile); self.args.nextendo_client_id = 'public.test'
+        (self.tmp / 'profile/mesh_pairs.tsv').unlink()
+        mesh = self.tmp / 'mesh.tsv'; mesh.write_text('mesh and fragment\n')
+        self.args.mesh_pairs = str(mesh)
         self.assert_repacked(); self.assert_reused()
         dm = Path(self.args.out) / 'Contents/Resources/dm'
         self.assertEqual({p.name for p in (dm / 'nextendo-services').iterdir()}, public)
         self.assertEqual({p.name for p in (dm / 'nextendo').iterdir()}, {'main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv'})
         self.assertEqual((dm / 'main.patched.bin').read_bytes(), b'code')
         self.assertEqual((dm / 'codemods/main.patched.bin').read_bytes(), b'user mod')
+        self.assertEqual((dm / 'mesh_pairs.tsv').read_text(), 'mesh and fragment\n')
+        mesh.write_text('mesh and pixel\n')
+        self.assert_repacked()
+        self.assertEqual((dm / 'mesh_pairs.tsv').read_text(), 'mesh and pixel\n')
         (online / 'main.patched.bin').write_text('main.PATCHED.bin')   # same size; only the variant changes
         self.assert_repacked()
         self.assertEqual((dm / 'nextendo/main.patched.bin').read_text(), 'main.PATCHED.bin')
@@ -1155,8 +1162,8 @@ class App(unittest.TestCase):
         a = types.SimpleNamespace(**vars(self.args)); a.out = str(self.tmp / 'Full.app')
         msls = sum(p.stat().st_size for pat in pack_app.MSL_FILES for p in Path(a.msl).glob(pat) if p.is_file() and p.name != '_b_build.json')
         pso = sum(p.stat().st_size for pat in pack_app.PSO_FILES for p in Path(a.pso).glob(pat))
-        _, _, _, tables, pairs, fonts, _, _, _ = pack_app.selected_inputs(a)
-        extra = sum(Path(p).stat().st_size for p in (a.host, a.env_file, a.settings, pairs, *tables, *fonts) if p)
+        _, _, _, tables, pairs, mesh_pairs, fonts, _, _, _ = pack_app.selected_inputs(a)
+        extra = sum(Path(p).stat().st_size for p in (a.host, a.env_file, a.settings, pairs, mesh_pairs, *tables, *fonts) if p)
         with mock.patch.object(pack_app, 'can_clone', side_effect=lambda src, dst: src.is_dir() or src.parent == Path(a.patched)), \
              mock.patch.object(pack_app.vol_space, 'free_bytes', return_value=(1 << 30) + msls + pso + extra - 1), contextlib.redirect_stdout(io.StringIO()) as o:
             with self.assertRaisesRegex(SystemExit, 'the app needs'): pack_app.pack(a)
