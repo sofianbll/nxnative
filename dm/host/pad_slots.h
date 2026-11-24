@@ -7,10 +7,17 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dm_input.h"
 
 typedef struct { const void *owner[DM_PLAYERS]; char last[DM_PLAYERS][64]; } pad_slots;
+
+static inline int pad_merge_player(const char *value) {   // 1-based, 0 means separate
+    if (!value) return 0;
+    if (value[0] >= '1' && value[0] <= '0' + DM_PLAYERS && !value[1]) return value[0] - '0';
+    return strtol(value, NULL, 10) != 0;   // keep the old truthy flag on player 1
+}
 
 static int pad_slot_of(const pad_slots *s, const void *owner) {
     for (int i = 0; owner && i < DM_PLAYERS; i++) if (s->owner[i] == owner) return i;
@@ -40,4 +47,36 @@ static int pad_slot_free(pad_slots *s, const void *owner) {
 static uint32_t pad_slot_mask(const pad_slots *s) {   // bit p: slot p is held
     uint32_t m = 0; for (int i = 0; i < DM_PLAYERS; i++) if (s->owner[i]) m |= 1u << i;
     return m;
+}
+
+enum { PAD_ORDER_HEX = 64 };
+typedef struct { uint32_t reserved; char id[DM_PLAYERS][PAD_ORDER_HEX + 1]; } pad_order;
+
+// Whole-value validation: a typo must not leave a partial set of reservations.
+static inline int pad_order_parse(pad_order *out, const char *value) {
+    pad_order order = {0};
+    *out = order;
+    if (!value) return 0;
+    do {
+        int p = value[0] - '1';
+        if ((unsigned)p >= DM_PLAYERS || value[1] != ':' || (order.reserved & (1u << p))) return -1;
+        value += 2;
+        if (strspn(value, "0123456789abcdef") != PAD_ORDER_HEX) return -1;
+        for (int i = 0; i < DM_PLAYERS; i++)
+            if ((order.reserved & (1u << i)) && !memcmp(value, order.id[i], PAD_ORDER_HEX)) return -1;
+        memcpy(order.id[p], value, PAD_ORDER_HEX);
+        order.reserved |= 1u << p;
+        value += PAD_ORDER_HEX;
+        if (!*value) { *out = order; return 1; }
+    } while (*value++ == ',');
+    return -1;
+}
+
+static inline int pad_slot_take_ordered(pad_slots *s, const pad_order *order, const void *owner, const char *id) {
+    int p = pad_slot_of(s, owner); if (p >= 0 || !owner) return p;
+    for (int i = 0; id && i < DM_PLAYERS; i++)
+        if (!s->owner[i] && (order->reserved & (1u << i)) && !strcmp(order->id[i], id)) { s->owner[i] = owner; return i; }
+    for (int i = 0; i < DM_PLAYERS; i++)
+        if (!s->owner[i] && !(order->reserved & (1u << i))) { s->owner[i] = owner; return i; }
+    return -1;
 }

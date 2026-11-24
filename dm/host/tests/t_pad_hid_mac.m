@@ -18,7 +18,7 @@
 @property uint8_t *buffer; @property IOHIDReportCallback callback; @property void *context;
 @property NSNumber *virtualDevice; @property BOOL synthetic;
 @property IOHIDValueCallback valueCallback; @property void *valueContext;
-@property NSString *name; @property NSArray *elements;
+@property NSString *name; @property NSArray *elements; @property id serial;
 @end
 @implementation TestDev
 @end
@@ -51,6 +51,7 @@ static CFTypeRef test_property(IOHIDDeviceRef device, CFStringRef key) {
     if (CFEqual(key, CFSTR(kIOHIDProductIDKey))) return (__bridge CFTypeRef)@(d.pid);
     if (CFEqual(key, CFSTR(kIOHIDLocationIDKey))) return (__bridge CFTypeRef)@(d.loc);
     if (CFEqual(key, CFSTR(kIOHIDTransportKey))) return (__bridge CFTypeRef)d.transport;
+    if (CFEqual(key, CFSTR(kIOHIDSerialNumberKey))) return (__bridge CFTypeRef)d.serial;
     return NULL;
 }
 static void test_report_cb(IOHIDDeviceRef device, uint8_t *buffer, CFIndex len, IOHIDReportCallback callback, void *ctx) {
@@ -310,6 +311,16 @@ static void hid_layouts(void) {
 }
 
 int main(void) { @autoreleasepool {
+    {
+        TestDev *d = pro(0, 1, @"USB");
+        hid_pad h = {.hid = ref(d), .vid = d.vid, .pid = d.pid};
+        char hash[PAD_ORDER_HEX + 1];
+        assert(!hidpad_order_id(&h, hash));
+        d.serial = @123;
+        assert(!hidpad_order_id(&h, hash));
+        d.serial = @"synthetic-pad-A";
+        assert(hidpad_order_id(&h, hash) && !strcmp(hash, "63175a1f3b3d6edf2eb9f38e9b83ca9f9bda37d1ea527d77af61aeaca0260eaf"));
+    }
     g_gc = [NSMutableArray new];
     gc_fallback();
     hid_layouts();

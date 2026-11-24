@@ -21,7 +21,7 @@ static int hid_mutex_lock(pthread_mutex_t *m) {
     if (m == turn_mutex && lock_turn) { void (*f)(void) = lock_turn; lock_turn = NULL; f(); }
     return pthread_mutex_lock(m);
 }
-#include "../pad_slots.h"
+#include "../pad_order_apple.h"
 void dm_oe_execute(int index, const void *param, size_t n) { (void)index; (void)param; (void)n; }   // DM_CTL "program", "webshot": not exercised here
 void front_web_shot(const char *path) { (void)path; }
 // The controller applet's prompt (front.h): -1 is no window; a test sets the answer and the players that join while it is up
@@ -1854,6 +1854,45 @@ int main(void) {
         for (int i = 0; i < DM_PLAYERS; i++) pad_slot_take_lowest(&f, &o[i], "pad");
         CHECK(pad_slot_take_lowest(&f, &o[DM_PLAYERS], "pad") == -1, "press: none left when every player is held");
         CHECK(pad_slot_take_lowest(&f, NULL, "pad") == -1, "press: no owner, no slot");
+    }
+    CHECK(!pad_merge_player(NULL) && !pad_merge_player("0"), "merge: unset and zero leave separate players");
+    for (int i = 1; i <= DM_PLAYERS; i++) {
+        char value[] = {(char)('0' + i), 0};
+        CHECK(pad_merge_player(value) == i, "merge: every explicit player can be targeted");
+    }
+    CHECK(pad_merge_player("12") == 1 && pad_merge_player("2old") == 1, "merge: legacy truthy values still select player 1");
+    {   // DM_PAD_ORDER: emit distinct IDs for the same model; the order stays after a disconnect.
+        char a[PAD_ORDER_HEX + 1] = {0}, b[PAD_ORDER_HEX + 1] = {0}, value[2 * PAD_ORDER_HEX + 6];
+        CHECK(pad_order_hash(a, "hid", 0x057e, 0x2009, "synthetic-pad-A")
+              && !strcmp(a, "63175a1f3b3d6edf2eb9f38e9b83ca9f9bda37d1ea527d77af61aeaca0260eaf"),
+              "order: fingerprint matches the launch contract");
+        CHECK(pad_order_hash(b, "hid", 0x057e, 0x2009, "synthetic-pad-B") && strcmp(a, b), "order: same model, different serial");
+        CHECK(!pad_order_hash(b, "hid", 0x057e, 0x2009, ""), "order: empty serial has no identity");
+        pad_order order;
+        CHECK(pad_order_parse(&order, NULL) == 0 && !order.reserved, "order: unset is disabled");
+        snprintf(value, sizeof value, "2:%s,4:%s", a, b);
+        CHECK(pad_order_parse(&order, value) == 1 && order.reserved == 0x0a, "order: two sparse reservations");
+        pad_slots s = {0}; char owner[DM_PLAYERS + 2];
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[0], NULL) == 0, "order: unlisted pad takes the first free player");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[1], NULL) == 2, "order: unlisted pad cannot occupy an empty reservation");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[2], b) == 3, "order: second controller can confirm before the first");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[3], a) == 1, "order: first controller confirms into its reserved slot");
+        CHECK(pad_slot_free(&s, &owner[3]) == 1 && pad_slot_mask(&s) == 0x0d, "order: an empty reservation is not a connected controller");
+        for (int i = 4; i < DM_PLAYERS; i++)
+            CHECK(pad_slot_take_ordered(&s, &order, &owner[i], NULL) == i, "order: unlisted pads fill only the other slots");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[DM_PLAYERS], NULL) == -1, "order: full house except for a reservation");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[DM_PLAYERS], a) == 1, "order: reconnect with a new owner keeps its player alongside the same model");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[DM_PLAYERS + 1], b) == -1, "order: a duplicate identity cannot steal an occupied slot");
+        CHECK(pad_slot_take_ordered(&s, &order, &owner[2], b) == 3, "order: an already joined pad stays in its slot");
+        const char *bad[] = {"", "2:raw-serial", "0:abc", "9:abc", "2=abc", "2:ABC"};
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; i++)
+            CHECK(pad_order_parse(&order, bad[i]) < 0 && !order.reserved, "order: malformed value is rejected in full");
+        snprintf(value, sizeof value, "2:%s,2:%s", a, b);
+        CHECK(pad_order_parse(&order, value) < 0 && !order.reserved, "order: duplicate player is invalid");
+        snprintf(value, sizeof value, "2:%s,4:%s", a, a);
+        CHECK(pad_order_parse(&order, value) < 0 && !order.reserved, "order: duplicate fingerprint is invalid");
+        snprintf(value, sizeof value, "2:%s,", a);
+        CHECK(pad_order_parse(&order, value) < 0 && !order.reserved, "order: trailing delimiter is invalid");
     }
     t_bind_gap();
     printf("hid players: %d checks, %d failed\n", checks, fails);

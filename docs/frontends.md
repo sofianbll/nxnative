@@ -5,6 +5,7 @@ A graphical app that packs games, keeps a library of them or starts them is a pr
 - [Building: the NSP script](#building-the-nsp-script)
 - [The settings list](#the-settings-list)
 - [Starting a game](#starting-a-game)
+- [Mac controller assignment](#mac-controller-assignment)
 - [Mac Home menu and background pause](#mac-home-menu-and-background-pause)
 - [An app that hosts the engine](#an-app-that-hosts-the-engine)
 - [Microphone input on Mac](#microphone-input-on-mac)
@@ -67,6 +68,22 @@ Localize the Mac overlay through `DM_HOME_QUIT_TEXT` as described below. For the
 Settings a player chose in a front end and wants kept, also for a start from Finder or the Dock, go in the app's saved choices ([Saved choices](#saved-choices)), not in its environment.
 
 **An IPA** is installed by the player (sideloading); its own settings screen starts the game. Lines in the app's `Documents/env.txt` win over that screen ([Settings in a file](settings.md#settings-in-a-file)). The save and `log.txt` are in the app's Documents folder.
+
+### Mac controller assignment
+
+Set `DM_PAD_MERGE=1` to combine all physical controllers into player 1, or `2` through `8` to combine them into that player on the Mac. The keyboard still plays player 1. `0` or unset gives controllers separate players. Press-to-join does not apply in merge mode. A one-player game takes the merged slot's input as player 1; a multiplayer game ignores it if it does not support the target npad.
+
+For separate controllers, pass `DM_PAD_ORDER` in the Mac launch environment as `player:hash[,player:hash,…]`. Player numbers are `1` through `8` and need not be consecutive or sorted. Each hash is exactly 64 lowercase hex digits, computed as SHA-256 over these UTF-8 bytes (at most 511 bytes, without quotes, newline or NUL):
+
+```text
+nxnative-pad-v1:<transport>:<vid>:<pid>:<serial>
+```
+
+- `<transport>` is `hid` for a device the host reads directly through IOKit. Use its `kIOHIDSerialNumberKey` string exactly as returned, without trimming or changing case, and its vendor and product IDs as four lowercase hex digits each. For a Pro Controller 2 on the Switch 2 BLE transport, use `sw2`, its reported vendor and product IDs and the serial from its identity reply.
+- Front ends must hash locally and pass **only the hash**, not the serial. The host does not log either. Fingerprints are stable identifiers, not anonymous data; do not send them to telemetry. Only use a serial known to be unique for that vendor, product and transport.
+- A listed controller gets its slot back after reconnecting on a supported input path, even with another of the same model connected. Unlisted controllers take the lowest free **unreserved** slot. An empty reservation does not register a controller; player 1 remains available to the keyboard. Devices without a usable identity, including controllers read only through GameController (no public individual HID identity) and Joy-Con groups, are unlisted. The option does not switch a controller's input transport or distinguish devices that report the same serial.
+- With `DM_PAD_PRESS_TO_JOIN=1`, the button press confirms entry; the configured slots still decide who plays where. Raw HID devices that already require a first press continue to do so. A one-player game still takes all joined controllers as player 1; in a multiplayer game, controllers on unsupported npads are not used.
+- Omit the variable for the usual automatic assignment. A malformed value, repeated slot or repeated hash discards the whole list. `DM_KBD_PLAYER=own` is compatible only if player 1 is not reserved in the list. If `DM_PAD_MERGE` is enabled, the host rejects the order and uses merge mode.
 
 ### Mac Home menu and background pause
 
