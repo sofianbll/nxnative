@@ -18566,8 +18566,8 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
     int is3d = c->tex->d.target == 2, nz = c->r.depth ? c->r.depth : 1;
     void *mb; uint64_t mo;
     if (!mtl_addr(c->src, img * nz, &mb, &mo)) { RED_ONCE(31, "texture→buffer copy destination is in no memory pool"); return; }
-    sbw_note(c->src, img * nz, SBW_GPU);
-    if (!fam_is_valid(t)) { mtl_sub_fill(c->src, img * nz, 0); return; }   // cross-size read of a compressed family: zero without decoding another size's blocks or disturbing the live size
+    // A cross-size read returns zero without decoding another size's blocks or disturbing the live size.
+    if (!fam_is_valid(t)) { sbw_note(c->src, img * nz, SBW_GPU); mtl_sub_fill(c->src, img * nz, 0); return; }
     NVNcopyRegion rg = c->r;
     if (rs_of(t) != 1.0f) {
         id<MTLTexture> stage = rs_transfer_tex(t, rg.width, rg.height);
@@ -18578,6 +18578,7 @@ static void copy_t2b(const p_copy_b2t *c, uint32_t size) {
         }
         t = stage; level = layer0 = 0;
     }
+    sbw_note(c->src, img * nz, SBW_GPU);
     id<MTL4ComputeCommandEncoder> b = blit();
     if (is3d)
         enc_b_copy_texture_buffer(b, t, 0, level, MTLOriginMake(c->r.xoffset, c->r.yoffset, c->r.zoffset), MTLSizeMake(c->r.width, c->r.height, nz), (__bridge id<MTLBuffer>)mb, mo, row, img);
