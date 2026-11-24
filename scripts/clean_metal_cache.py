@@ -7,7 +7,7 @@
 # A folder goes only when nothing in it changed for --idle-min minutes (default 60) and its last change is older than the start of every running dmhost, so a running host keeps its own;
 # an app's folders only while no copy of that app holds its lock (gpuarchiver.lock beside them).
 # Usage: python3 scripts/clean_metal_cache.py [--idle-min N] [--dry-run] [--dir <folder>]. Exit code 0, also when there is nothing to remove; 1 when a folder could not be removed
-# or the running processes could not be listed. scripts/regress.py runs it before its free-space check.
+# or the running processes could not be listed. This is a separate maintenance command, not part of the regression harness.
 import argparse, fcntl, os, shutil, subprocess, sys, time
 from pathlib import Path
 

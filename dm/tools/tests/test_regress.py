@@ -50,6 +50,39 @@ fragment main0_out main0(main0_in in [[stage_in]], constant spvDescriptorSetBuff
 
 
 class Regress(unittest.TestCase):
+    def test_disk_checks_do_not_touch_a_shared_metal_cache(self):
+        spec = importlib.util.spec_from_file_location('clean_metal_cache', REPO / 'scripts/clean_metal_cache.py')
+        assert spec is not None and spec.loader is not None
+        cleaner = importlib.util.module_from_spec(spec); spec.loader.exec_module(cleaner)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cache = root / 'foreign/com.apple.gpuarchiver'
+            for cmd, flags in (('check', ['--no-smoke']), ('chain', [])):
+                for free in (4.0, 1.0):
+                    with self.subTest(cmd=cmd, free=free):
+                        folder = cache / 'gpuarchiver-foreign'; folder.mkdir(parents=True, exist_ok=True)
+                        marker = folder / 'keep'; marker.write_text('another compiler')
+                        then = time.time() - 7200
+                        for p in (marker, folder): os.utime(p, (then, then))
+                        argv = ['regress.py', '--root', str(root / 'owned'), '--games-dir', str(root / 'unused'), cmd, *flags]
+                        with patch.object(regress.sys, 'argv', argv), patch.object(regress.signal, 'signal'), \
+                             patch.object(regress, 'toolchain_fp', return_value='fixture'), \
+                             patch.object(regress, 'cmd_check', return_value=0) as dispatch, \
+                             patch.object(regress, 'disk_free_gb', return_value=free), \
+                             patch.object(regress, 'load_module', return_value=cleaner), \
+                             patch.object(cleaner, 'cache_dirs', return_value=[cache]) as discover, \
+                             patch.object(cleaner, 'host_starts', return_value=[]):
+                            self.assertEqual(regress.main(), 0 if free > 3 else 2)
+                        self.assertTrue(marker.exists())
+                        discover.assert_not_called()
+                        self.assertEqual(dispatch.call_count, int(free > 3))
+
+    def test_low_disk_mid_run_does_not_call_a_cleaner(self):
+        with patch.object(regress, 'disk_free_gb', return_value=1.0), \
+             patch.object(regress, 'load_module', return_value=NS(clean=lambda **_: (0, 0, 0, 0))) as load:
+            with self.assertRaises(regress.HarnessError): regress.check_disk(3.0)
+        load.assert_not_called()
+
     def test_gl_chain_key_tracks_the_glsl_compiler(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d); compiler = root / 'glslangValidator'; compiler.write_bytes(b'compiler version one')
