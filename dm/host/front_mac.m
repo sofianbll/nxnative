@@ -199,6 +199,7 @@ static void on_key(NSEvent *e, int down) {
 // player n on its own npad while the slot is held (dm_pad_players). A one-player game that supports only No1 / Handheld still sees every controller as player 1 (hle_hid.c).
 // With DM_PAD_MERGE every controller is the same player (the last one moved wins; when the last one goes away its buttons and sticks are released)
 static pad_slots g_slots;
+static pad_order g_order;
 static GCController *g_held[DM_PLAYERS];   // the controller of each slot, kept alive while it holds it (the slot table keys on its pointer)
 static int g_merge, g_kbd_own;   // g_merge: 0 for separate players, else the 1-based target
 static home_quit g_hq;
@@ -220,7 +221,7 @@ static void hq_poll(void);
 static void hq_close(void);
 static void hq_home_preference(GCController *c);
 static int g_press_to_join;   // DM_PAD_PRESS_TO_JOIN=1, below pad_read
-static int pad_join(const void *owner, const char *name);
+static int pad_join(const void *owner, const char *name, const char *hash);
 static const char *pad_name(GCController *c);
 static void pads_motion_changed(GCController *gone);
 // GameController's controllers that the host reads from their HID reports instead, so they stay unread here: identical pads (pad_hid_mac.h) and original Joy-Cons (pad_jc1_mac.h)
@@ -240,7 +241,7 @@ static void pad_read(GCExtendedGamepad *g) {
     K(g.dpad.left, DM_BTN_LEFT); K(g.dpad.up, DM_BTN_UP); K(g.dpad.right, DM_BTN_RIGHT); K(g.dpad.down, DM_BTN_DOWN);
     #undef K
     if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: it joins at its first button
-        GCController *c = g.controller; if (!m || (p = pad_join((__bridge const void *)c, pad_name(c))) < 0) return;
+        GCController *c = g.controller; if (!m || (p = pad_join((__bridge const void *)c, pad_name(c), NULL)) < 0) return;
         g_held[p] = c; dm_motion_attach_gated(c,p,&g_ov_display_motion_blocked); pads_motion_changed(nil);
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers (front_ctrl_support)
@@ -269,12 +270,18 @@ static void pads_motion_changed(GCController *gone) {
     dm_motion_pro_players(count, player);
 }
 static void pro_devices_changed(void) { pads_motion_changed(nil); }
-// DM_PAD_PRESS_TO_JOIN=1: a controller is no player until one of its buttons is pressed, then it is the lowest player free, as a console's "press a button" screen.
-// Whatever the port, the order of connection or the link (Bluetooth has no port), and for identical pads too: so the players pick their own order. Not with DM_PAD_MERGE
-// A raw HID pad joins this way without the setting too (hidpad_first_press), and then takes its slot as a connecting controller does (pad_slot_take)
-static int pad_join(const void *owner, const char *name) {
-    int p = g_press_to_join ? pad_slot_take_lowest(&g_slots, owner, name) : pad_slot_take(&g_slots, owner, name); char nb[16];
-    if (p < 0) { LOG("controller '%s': a button pressed, but all %d players are taken", name, DM_PLAYERS); return -1; }
+static int pad_take(const void *owner, const char *name, const char *hash) {
+    if (g_order.reserved) return pad_slot_take_ordered(&g_slots, &g_order, owner, hash);
+    return g_press_to_join ? pad_slot_take_lowest(&g_slots, owner, name) : pad_slot_take(&g_slots, owner, name);
+}
+// Press-to-join and raw HID's first-button guard decide when; the configured order decides where.
+static int pad_join(const void *owner, const char *name, const char *hash) {
+    int p = pad_take(owner, name, hash); char nb[16];
+    if (p < 0) {
+        if (g_order.reserved) LOG("controller '%s': a button pressed, but no unreserved player is free", name);
+        else LOG("controller '%s': a button pressed, but all %d players are taken", name, DM_PLAYERS);
+        return -1;
+    }
     npad_name(p, nb, sizeof nb); LOG("controller '%s': a button pressed: player %d (npad %s)", name, p + 1, nb);
     dm_pad_players(pad_slot_mask(&g_slots));
     return p;
@@ -329,8 +336,12 @@ static void pads_changed(GCController *gone) {
             c.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *g, GCControllerElement *el) { (void)el; pad_read(g); };
             continue;
         }
-        int p = pad_slot_take(&g_slots, (__bridge const void *)c, pad_name(c));
-        if (p < 0) { LOG("controller '%s' connected: all %d players are taken, not used", pad_name(c), DM_PLAYERS); continue; }
+        int p = pad_take((__bridge const void *)c, pad_name(c), NULL);
+        if (p < 0) {
+            if (g_order.reserved) LOG("controller '%s' connected: no unreserved player is free", pad_name(c));
+            else LOG("controller '%s' connected: all %d players are taken, not used", pad_name(c), DM_PLAYERS);
+            continue;
+        }
         g_held[p] = c; pad_keep_system_buttons(c);
         c.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *g, GCControllerElement *el) { (void)el; pad_read(g); };
         dm_motion_attach_gated(c,p,&g_ov_display_motion_blocked);
@@ -417,7 +428,8 @@ static void hidpad_read(hid_pad *d) {
     if (!g_input_on || hq_blocks_input(g_hq.phase)) return;
     int p = hidpad_player(d), full = hidpad_full(d);
     uint64_t m = full ? d->pro_m : pad_hid_buttons(&d->st);
-    if (p < 0 && (!hidpad_first_press(d) || !m || (p = pad_join(d, d->name)) < 0)) return;   // joins at its first button
+    char hash[PAD_ORDER_HEX + 1];
+    if (p < 0 && (!hidpad_first_press(d) || !m || (p = pad_join(d, d->name, g_order.reserved ? hidpad_order_id(d, hash) : NULL)) < 0)) return;
     hidpad_show_player(d, p, m);
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
     if (full) { pad_set(p, m, d->pro_s[0], d->pro_s[1], d->pro_s[2], d->pro_s[3]); return; }
@@ -426,8 +438,13 @@ static void hidpad_read(hid_pad *d) {
 }
 static void hidpad_attach(hid_pad *d) {
     if (hidpad_first_press(d)) { LOG("controller '%s' (HID) connected: press a button to play%s", d->name, g_press_to_join ? " (DM_PAD_PRESS_TO_JOIN)" : ""); hidpad_read(d); return; }
-    int p = g_merge ? g_merge - 1 : pad_slot_take(&g_slots, d, d->name); char nb[16];
-    if (p < 0) { LOG("controller '%s' (HID) connected: all %d players are taken, not used", d->name, DM_PLAYERS); return; }
+    char hash[PAD_ORDER_HEX + 1], nb[16];
+    int p = g_merge ? g_merge - 1 : pad_take(d, d->name, g_order.reserved ? hidpad_order_id(d, hash) : NULL);
+    if (p < 0) {
+        if (g_order.reserved) LOG("controller '%s' (HID) connected: no player slot available", d->name);
+        else LOG("controller '%s' (HID) connected: all %d players are taken, not used", d->name, DM_PLAYERS);
+        return;
+    }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (HID) connected: player %d (npad %s)", d->name, p + 1, nb);
     if (!g_merge) dm_pad_players(pad_slot_mask(&g_slots));
     else merge_players_changed(nil);
@@ -477,7 +494,8 @@ static void s2pad_read(s2_pad *d) {
     int p = s2pad_player(d);
     uint64_t m; int32_t s[4]; if (!s2_pad_input(&d->st, &m, s)) return;
     if (p < 0) {   // DM_PAD_PRESS_TO_JOIN=1: joins at its first button
-        if (!g_press_to_join || !m || (p = pad_join(d, d->name)) < 0) return;
+        char hash[PAD_ORDER_HEX + 1];
+        if (!g_press_to_join || !m || (p = pad_join(d, d->name, g_order.reserved ? dm_switch2_order_id(d, hash) : NULL)) < 0) return;
         dm_haptics_apple_set_sink(p, dm_switch2_rumble);   // its rumble goes over Bluetooth, not to a Core Haptics engine
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
@@ -486,8 +504,13 @@ static void s2pad_read(s2_pad *d) {
 }
 static int s2pad_attach(s2_pad *d) {   // 1: kept (a player, or waiting for its first button press); 0: no free player (pad_switch2_apple.h)
     if (g_press_to_join && !g_merge) { LOG("controller '%s' (Bluetooth) connected: press a button to play (DM_PAD_PRESS_TO_JOIN)", d->name); cp_poll(); return 1; }
-    int p = g_merge ? g_merge - 1 : pad_slot_take(&g_slots, d, d->name); char nb[16];
-    if (p < 0) { LOG("controller '%s' (Bluetooth) connected: all %d players are taken, not used", d->name, DM_PLAYERS); return 0; }
+    char hash[PAD_ORDER_HEX + 1], nb[16];
+    int p = g_merge ? g_merge - 1 : pad_take(d, d->name, g_order.reserved ? dm_switch2_order_id(d, hash) : NULL);
+    if (p < 0) {
+        if (g_order.reserved) LOG("controller '%s' (Bluetooth) connected: no player slot available", d->name);
+        else LOG("controller '%s' (Bluetooth) connected: all %d players are taken, not used", d->name, DM_PLAYERS);
+        return 0;
+    }
     npad_name(p, nb, sizeof nb); LOG("controller '%s' (Bluetooth) connected: player %d (npad %s)", d->name, p + 1, nb);
     if (!g_merge) { dm_pad_players(pad_slot_mask(&g_slots)); dm_haptics_apple_set_sink(p, dm_switch2_rumble); }   // its rumble goes over Bluetooth, not to a Core Haptics engine
     else merge_players_changed(nil);
@@ -521,7 +544,7 @@ static void jc1pad_read(jc1_pad *d) {
     int p = jc1pad_player(d);
     uint64_t m; int32_t s[4]; if (!jc1_pad_state(d, &m, s)) return;
     if (p < 0) {   // joins at its first button
-        if (!m || (p = pad_join(d, d->name)) < 0) return;
+        if (!m || (p = pad_join(d, d->name, NULL)) < 0) return;
         dm_haptics_apple_set_sink(p, dm_jc1_rumble);
     }
     if (cp_poll()) return;   // the controller applet's prompt has the controllers
@@ -1246,12 +1269,20 @@ static void pads_start(void) {
     g_merge = pad_merge_player(getenv("DM_PAD_MERGE")); const char *e;
     e = getenv("DM_KBD_PLAYER"); g_kbd_own = !g_merge && e && !strcmp(e, "own");
     e = getenv("DM_PAD_PRESS_TO_JOIN"); g_press_to_join = !g_merge && e && atoi(e);
+    e = getenv("DM_PAD_ORDER");
+    if (e && g_merge) LOG("front end: DM_PAD_ORDER ignored with DM_PAD_MERGE");
+    else if (pad_order_parse(&g_order, e) < 0) LOG("[RED] front end: invalid DM_PAD_ORDER, using automatic assignment");
+    else if (g_kbd_own && (g_order.reserved & 1)) {
+        g_order = (pad_order){0}; LOG("[RED] front end: DM_PAD_ORDER cannot reserve player 1 with DM_KBD_PLAYER=own");
+    }
     static const char kbd = 0;
     if (g_kbd_own) pad_slot_take(&g_slots, &kbd, "keyboard");   // holds player 1 for good
     if (g_merge > 1) LOG("front end: every controller is player %d (DM_PAD_MERGE)", g_merge);
     else LOG("front end: %s", g_merge ? "every controller is player 1 (DM_PAD_MERGE)" : g_kbd_own ? "the keyboard is player 1, each controller a player of its own from player 2 on (DM_KBD_PLAYER=own)"
                                                                            : "each controller is a player of its own, the keyboard plays with player 1");
-    if (g_press_to_join) LOG("front end: a controller becomes a player at its first button press, the lowest player free (DM_PAD_PRESS_TO_JOIN)");
+    if (g_order.reserved) LOG("front end: configured controller slots are reserved (DM_PAD_ORDER)");
+    if (g_press_to_join) LOG("front end: a controller becomes a player at its first button press, %s (DM_PAD_PRESS_TO_JOIN)",
+                             g_order.reserved ? "using the configured order" : "the lowest player free");
     hq_start();
     pads_changed(nil);
     dm_motion_pro_start(pro_devices_changed);

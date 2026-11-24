@@ -31,6 +31,7 @@
 #import <GameController/GCSyntheticDeviceKeys.h>
 #include <os/lock.h>
 #include "pad_hid.h"
+#include "pad_order_apple.h"
 #include "pad_pro.h"
 #include "pad_jc1.h"
 #include "motion_pro.h"
@@ -53,6 +54,16 @@ typedef struct hid_pad {
     int lights, rumble_off, sink;   // lights: the pattern last sent (-1 none); rumble_off: silent reports still to send after a buzz; sink: 1 + the player its rumble goes to
     uint8_t report[512];   // its report buffer
 } hid_pad;
+
+static inline const char *hidpad_order_id(const hid_pad *d, char out[PAD_ORDER_HEX + 1]) {
+    CFTypeRef prop = IOHIDDeviceGetProperty(d->hid, CFSTR(kIOHIDSerialNumberKey));
+    if (!prop || CFGetTypeID(prop) != CFStringGetTypeID()) return NULL;
+    NSString *serial = (__bridge NSString *)prop;
+    const char *bytes = serial.UTF8String;
+    if (!bytes || strlen(bytes) != [serial lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return NULL;
+    return pad_order_hash(out, "hid", (uint16_t)d->vid, (uint16_t)d->pid, bytes) ? out : NULL;
+}
+
 static IOHIDManagerRef g_hidpad_manager;
 static hid_pad *g_hidpads, *g_hidpads_waiting;   // waiting: GameController says it lists the device (gc_hint); read as HID if it has not after HIDPAD_GC_WAIT
 static hid_pad *g_hidpads_gc;                    // GameController reads them: kept, unread, to count identical pads

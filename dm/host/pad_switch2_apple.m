@@ -5,6 +5,7 @@
 #import <TargetConditionals.h>
 #if TARGET_OS_OSX
 #import <IOBluetooth/IOBluetooth.h>   // IOBluetoothHostController: this Mac's own Bluetooth address, which a bonded controller wakes toward
+#include "pad_order_apple.h"
 #endif
 #include "dm.h"
 #include <stdio.h>
@@ -54,6 +55,9 @@ static void s2_rumble_limit(s2_haptic *v) { float lo = v->lf_amp / 1023.f, hi = 
 @property (nonatomic) int use;      // S2_ADV_PAIR, S2_ADV_TAKE or S2_ADV_WAKE: why it was connected
 @property (nonatomic) s2_pad *pad;
 @property (nonatomic) BOOL live;
+#if TARGET_OS_OSX
+- (const char *)orderID:(char *)out;
+#endif
 @end
 
 static NSMutableDictionary<NSUUID *, S2Session *> *g_sessions;
@@ -96,6 +100,11 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
     s2_hold _hold;   // the choosing gesture this Joy-Con holds now (s2_gesture)
 }
 - (void)dealloc { [self saveRest]; }
+#if TARGET_OS_OSX
+- (const char *)orderID:(char *)out {
+    return _pid == S2_PID_PRO && pad_order_hash(out, "sw2", S2_VENDOR_ID, _pid, _serial) ? out : NULL;
+}
+#endif
 - (instancetype)initWith:(CBPeripheral *)p pid:(uint16_t)pid use:(int)use {
     if ((self = [super init])) { _peripheral = p; _pid = pid; _use = use; p.delegate = self; _queue = [NSMutableArray new]; s2_cal_default(&_cal[0]); s2_cal_default(&_cal[1]); }
     return self;
@@ -439,6 +448,13 @@ static s2_pad *s2_pad_for(uint16_t pid) {   // a Joy-Con joins a pad that has th
 }
 - (void)peripheral:(CBPeripheral *)p didModifyServices:(NSArray<CBService *> *)invalidated { (void)invalidated; [self fail:@"the controller reset the link"]; }
 @end
+
+#if TARGET_OS_OSX
+const char *dm_switch2_order_id(const s2_pad *p, char out[65]) {
+    if (p->st.pro.have) for (S2Session *s in g_sessions.objectEnumerator) if (s.pad == p) return [s orderID:out];
+    return NULL;
+}
+#endif
 
 static void s2_session_closed(S2Session *s) { [s teardown]; [g_sessions removeObjectForKey:s.peripheral.identifier]; s2_rumble_timer(); }
 
