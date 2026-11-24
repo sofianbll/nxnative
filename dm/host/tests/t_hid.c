@@ -1855,6 +1855,12 @@ int main(void) {
         CHECK(pad_slot_take_lowest(&f, &o[DM_PLAYERS], "pad") == -1, "press: none left when every player is held");
         CHECK(pad_slot_take_lowest(&f, NULL, "pad") == -1, "press: no owner, no slot");
     }
+    CHECK(!pad_merge_player(NULL) && !pad_merge_player("0"), "merge: unset and zero leave separate players");
+    for (int i = 1; i <= DM_PLAYERS; i++) {
+        char value[] = {(char)('0' + i), 0};
+        CHECK(pad_merge_player(value) == i, "merge: every explicit player can be targeted");
+    }
+    CHECK(pad_merge_player("12") == 1 && pad_merge_player("2old") == 1, "merge: legacy truthy values still select player 1");
     t_bind_gap();
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;

@@ -68,6 +68,10 @@ Settings a player chose in a front end and wants kept, also for a start from Fin
 
 **An IPA** is installed by the player (sideloading); its own settings screen starts the game. Lines in the app's `Documents/env.txt` win over that screen ([Settings in a file](settings.md#settings-in-a-file)). The save and `log.txt` are in the app's Documents folder.
 
+### Mac controller assignment
+
+Set `DM_PAD_MERGE=1` to combine all physical controllers into player 1, or `2` through `8` to combine them into that player on the Mac. The keyboard still plays player 1. `0` or unset gives controllers separate players. Press-to-join does not apply in merge mode. A one-player game takes the merged slot's input as player 1; a multiplayer game ignores it if it does not support the target npad.
+
 ### Mac Home menu and background pause
 
 The Mac overlay does not pause the game. By default, tap Home for the full overlay or hold it for 0.5 seconds for **Quick access**. Menu (+ / Options) goes straight to the game. Set `DM_OVERLAY_MENU_HOLD=1` to also use held Menu for the overlay; with this opt-in, short Menu taps reach the game on release. A selects, B goes back, Home closes, and Y opens the full overlay from Quick access. The shoulders switch tabs, Quick access cards, or the two HUD pages; Q/E does the same. F9 follows the long gesture; F10 follows the short gesture. Arrows, Enter/Escape and I are the navigation, choose/back and Y equivalents. Use `DM_OVERLAY_KEYS=F9,F10` with any two distinct F1–F12 keys, or `0` to disable them.

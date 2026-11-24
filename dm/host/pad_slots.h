@@ -7,10 +7,17 @@
 #pragma once
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "dm_input.h"
 
 typedef struct { const void *owner[DM_PLAYERS]; char last[DM_PLAYERS][64]; } pad_slots;
+
+static inline int pad_merge_player(const char *value) {   // 1-based, 0 means separate
+    if (!value) return 0;
+    if (value[0] >= '1' && value[0] <= '0' + DM_PLAYERS && !value[1]) return value[0] - '0';
+    return strtol(value, NULL, 10) != 0;   // keep the old truthy flag on player 1
+}
 
 static int pad_slot_of(const pad_slots *s, const void *owner) {
     for (int i = 0; owner && i < DM_PLAYERS; i++) if (s->owner[i] == owner) return i;
