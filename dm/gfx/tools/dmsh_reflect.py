@@ -490,8 +490,8 @@ def reflect(key, stage, msl, res):
             e.update(kind=abi.KIND_SAMP_C2A if nm.endswith('Smplr') else abi.KIND_TEX_C2A, off=off, **({'soff': soff} if soff is not None else {}))
             if not nm.endswith('Smplr') and 'texture_buffer' in ty and (x := buffer_image_bias(nm, res)) is not None: e['tbx'] = x   # an array of buffer textures: its first entry
         elif nm.endswith('Smplr'):   # handle type 0 = texture and sampler combined in one handle: the sampler index is taken from the high bits of that texture slot's handle
-            t, s, ty = decode_tex(nm[:-5]); e.update(  # pyright: ignore[reportGeneralTypeIssues]  (a sampler whose name does not decode stops the shader here)
-                kind=abi.KIND_SAMP_ID, reg=const_sampler(nm[:-5])) if ty == 3 else e.update(kind=abi.KIND_SAMP, reg=s) if ty else e.update(kind=abi.KIND_SAMP_TEX, reg=t)
+            t, s, handle_type = decode_tex(nm[:-5]); e.update(  # pyright: ignore[reportGeneralTypeIssues]  (a sampler whose name does not decode stops the shader here)
+                kind=abi.KIND_SAMP_ID, reg=const_sampler(nm[:-5])) if handle_type == 3 else e.update(kind=abi.KIND_SAMP, reg=s) if handle_type else e.update(kind=abi.KIND_SAMP_TEX, reg=t)
         else:
             d = decode_tex(nm)
             if not d: e.update(kind=abi.KIND_UNKNOWN)
