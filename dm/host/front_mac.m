@@ -522,7 +522,7 @@ static void s2pad_detach(s2_pad *d) {   // d is already off g_s2pads
     if (g_merge) {
         LOG("controller '%s' (Bluetooth) disconnected", d->name);
         if (!dm_switch2_pads() && g_merge_sink == dm_switch2_rumble) merge_rumble_to(NULL);
-        if (!merge_pads_left(nil)) dm_pad_set_player(g_merge - 1, 0, 0, 0, 0);
+        if (!merge_pads_left(nil)) dm_pad_set_player(g_merge - 1, 0, 0, 0, 0, 0);
         merge_players_changed(nil);
         if (g_merge > 1) cp_poll();
         return;
