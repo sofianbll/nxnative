@@ -133,6 +133,8 @@ User 1 keeps the original UID, `DM_NICK`, and `DM_SAVE` directory. Additional lo
 
 For local play, pass optional launch environment variables `DM_USER_2_NAME` through `DM_USER_8_NAME`. The selector and the game's nickname API use the same names, defaulting to `Player N`; user 1 still uses `DM_NICK` or `Player`. Names must be nonempty valid UTF-8 and are cut to at most 32 bytes without splitting a code point. Names do not register users or change their saves. Nextendo ignores the new keys and keeps its existing rules: `DM_NICK` overrides user 1's nickname, otherwise the active user's nickname is the Nextendo username when available, and other users retain their default names.
 
+For portraits exposed by the game's `LoadProfileImage`, pass `DM_USER_1_IMAGE` through `DM_USER_8_IMAGE` in the launch environment. Each value is an absolute path to a regular local JPEG file (no final symlink), exactly 256×256 pixels and at most 128 KiB. The host reads it on first use for a registered user and keeps that result until the next launch. A missing override, unknown user, rejected file, or Nextendo mode returns the built-in plain JPEG; a rejected override logs the reason once for that slot without including the path.
+
 When moving, backing up or restoring an app's local saves, preserve the registry and all of these committed account directories together, as well as the existing device save. The transaction work directories (`.work` / `.new`) are not committed saves. The current cloud-sync package still covers only the primary account and device save: additional local users and their saves do not sync. A primary-save-only export does not contain the other users' progress.
 
 ## Saved choices

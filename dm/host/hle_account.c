@@ -8,7 +8,11 @@
 #include "account_local.h"
 #include "nextendo_account.h"
 #include "net_socket.h"
+#include <ImageIO/ImageIO.h>
+#include <fcntl.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct { uint64_t v[2]; } Uid;
 typedef struct { uint64_t v[3]; } UserHandle;
@@ -320,9 +324,90 @@ static const char k_profile_jpeg[] =
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x3f\xff\xd9";
-HLE_FORCE("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", "user profile image: the local user's, a plain 256x256 JPEG", Result, h_acc_LoadImage, uint64_t *n, void *buf, uint64_t sz, const Uid *uid) {
-    (void)uid; uint64_t len = sizeof k_profile_jpeg - 1;
-    if (buf) memcpy(buf, k_profile_jpeg, sz < len ? sz : len);
+enum { PROFILE_JPEG_SIDE = 256, PROFILE_JPEG_MAX = 128 * 1024 };
+typedef struct { const void *bytes; size_t len; int checked; } profile_image;
+static int profile_dimension(CFDictionaryRef props, CFStringRef key) {
+    int value = 0;
+    CFNumberRef v = props ? CFDictionaryGetValue(props, key) : NULL;
+    return v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, kCFNumberIntType, &value) ? value : 0;
+}
+static const char *check_profile_jpeg(const uint8_t *bytes, size_t len) {
+    if (len < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return "not a JPEG";
+    if (bytes[len - 2] != 0xff || bytes[len - 1] != 0xd9) return "missing JPEG end marker";
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, len, kCFAllocatorNull);
+    CGImageSourceRef source = data ? CGImageSourceCreateWithData(data, NULL) : NULL;
+    const char *why = "invalid JPEG";
+    CFStringRef type = source ? CGImageSourceGetType(source) : NULL;
+    if (type && CFEqual(type, CFSTR("public.jpeg")) && CGImageSourceGetCount(source) == 1) {
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+        if (props && (profile_dimension(props, kCGImagePropertyPixelWidth) != PROFILE_JPEG_SIDE ||
+                      profile_dimension(props, kCGImagePropertyPixelHeight) != PROFILE_JPEG_SIDE)) why = "JPEG is not 256x256";
+        else if (props && CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete) {
+            const void *key = kCGImageSourceShouldCacheImmediately, *value = kCFBooleanTrue;
+            CFDictionaryRef opts = CFDictionaryCreate(NULL, &key, &value, 1,
+                                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CGImageRef image = opts ? CGImageSourceCreateImageAtIndex(source, 0, opts) : NULL;
+            if (image) { why = NULL; CFRelease(image); }
+            if (opts) CFRelease(opts);
+        }
+        if (props) CFRelease(props);
+    }
+    if (source) CFRelease(source);
+    if (data) CFRelease(data);
+    return why;
+}
+static const char *load_profile_image(profile_image *image, const char *path) {
+    if (*path != '/') return "expected an absolute local path";
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return "cannot open the file";
+    struct stat st;
+    const char *why = "not a regular file";
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        why = "file is empty or larger than 128 KiB";
+        if (st.st_size > 0 && st.st_size <= PROFILE_JPEG_MAX) {
+            size_t len = (size_t)st.st_size;
+            uint8_t *bytes = malloc(len + 1);
+            FILE *file = bytes ? fdopen(fd, "rb") : NULL;
+            why = "cannot read the file";
+            if (file) {
+                // Read one extra byte to detect growth without ever reading an unbounded file.
+                size_t got = fread(bytes, 1, len + 1, file);
+                if (got == len && !ferror(file)) why = check_profile_jpeg(bytes, len);
+                fclose(file); fd = -1;
+            }
+            if (why) free(bytes);
+            else { image->bytes = bytes; image->len = len; }
+        }
+    }
+    if (fd >= 0) close(fd);
+    return why;
+}
+HLE_FORCE_WAIT("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", "configured local JPEG or the plain 256x256 JPEG", Result, h_acc_LoadImage, uint64_t *n, void *buf, uint64_t sz, const Uid *uid) {
+    const void *bytes = k_profile_jpeg; size_t len = sizeof k_profile_jpeg - 1;
+    int slot = dm_uid_user(uid);
+    if (slot >= 0 && !dm_net_nextendo_enabled()) {
+        char key[24]; snprintf(key, sizeof key, "DM_USER_%d_IMAGE", slot + 1);
+        const char *path = getenv(key);
+        if (path) {
+            // Cache one snapshot (or rejection) per configured slot for stable size queries and copies.
+            static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+            static profile_image images[DM_USERS];
+            dm_guest_host_wait_begin();
+            if (dm_account_user(uid) == slot) {
+                pthread_mutex_lock(&lock);
+                profile_image *image = &images[slot];
+                if (!image->checked) {
+                    const char *why = load_profile_image(image, path);
+                    image->checked = 1;
+                    if (why) LOG("[RED] account: user %d profile image ignored: %s", slot + 1, why);
+                }
+                if (image->bytes) { bytes = image->bytes; len = image->len; }
+                pthread_mutex_unlock(&lock);
+            }
+            dm_guest_host_wait_end();
+        }
+    }
+    if (buf) memcpy(buf, bytes, sz < len ? sz : len);
     if (n) *n = len; return RES_OK;
 }
 // The save-data thumbnail is what the system's data management screen shows next to a save (The Great Ace Attorney Chronicles, SDK 10); the host has no such screen and keeps none

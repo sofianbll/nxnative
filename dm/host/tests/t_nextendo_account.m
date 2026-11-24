@@ -223,7 +223,9 @@ static void login_tests(void) {
     NSString *stale = [NSString stringWithFormat:@"nx2.%@.%@", b64([payload dataUsingEncoding:NSUTF8StringEncoding]), b64([NSData dataWithBytes:mac length:32])];
     CHECK(!nxl_record(stale, now, &error) && error.length, "an expired game token gives no record");
     CHECK(!nxl_record(@"oauth.abc.def", now, &error) && !nxl_record(@"nx2.bm9uZQ.AA", now, &error), "a token that is not an nx2 one, or names no identity, gives no record");
-    char dir[] = "/tmp/t_nextendo_login.XXXXXX"; CHECK(mkdtemp(dir) != NULL, "temporary sign-in folder");
+    const char *tmp = getenv("TMPDIR"); char dir[1024];
+    snprintf(dir, sizeof dir, "%s/t_nextendo_login.XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(dir)) { CHECK(0, "temporary sign-in folder"); return; }
     setenv("DM_NEXTENDO_LOGIN_DIR", dir, 1);
     CHECK(!nxl_read_refresh(), "no stored sign-in at first");
     CHECK(nxl_write_refresh(@"synthetic-refresh") && [nxl_read_refresh() isEqual:@"synthetic-refresh"], "the stored sign-in reads back");

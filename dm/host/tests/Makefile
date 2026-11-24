@@ -335,14 +335,15 @@ run: $(B)/t_pad_apple
 $(B)/t_pad_apple: t_pad_apple.m ../pad_apple.h ../dm_input.h | $(B)
 	$(CLANG) -O1 -g -fobjc-arc -Wall -Werror -I.. -o $@ t_pad_apple.m -framework Foundation -framework GameController
 run: $(B)/t_account
+ACCOUNT_IMAGE_FRAMEWORKS = -framework CoreFoundation -framework ImageIO
 $(B)/t_account: t_account.c t_nextendo_off.c ../hle_account.c ../hle_account_users.c ../account_users.h ../front.h ../hle_bigstack.c ../hle.h ../dm.h $(GAME_H) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function $(GINC) -o $@ t_account.c t_nextendo_off.c ../hle_account_users.c ../hle_bigstack.c
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function $(GINC) -o $@ t_account.c t_nextendo_off.c ../hle_account_users.c ../hle_bigstack.c $(ACCOUNT_IMAGE_FRAMEWORKS)
 run: account-saves
 .PHONY: account-saves
 account-saves: $(B)/t_account_save
 	$(B)/t_account_save
 $(B)/t_account_save: t_account_save.c t_fs_stub.c t_nextendo_off.c ../hle_account.c ../hle_account_users.c ../account_users.h ../hle_fs.c ../hle_bigstack.c ../save_sync.c ../hle.h ../front.h $(GAME_H) | $(B)
-	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_account_save.c t_fs_stub.c t_nextendo_off.c ../hle_account_users.c ../hle_bigstack.c ../save_sync.c
+	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_account_save.c t_fs_stub.c t_nextendo_off.c ../hle_account_users.c ../hle_bigstack.c ../save_sync.c $(ACCOUNT_IMAGE_FRAMEWORKS)
 run: $(B)/t_home_quit $(B)/t_home_quit_mac $(B)/t_game_overlay_mac
 $(B)/t_home_quit: t_home_quit.c ../home_quit.h ../dm_input.h | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -I.. -o $@ t_home_quit.c
@@ -678,9 +679,9 @@ run: ssl nextendo-routes nextendo-x509 nsd
 ACCOUNT_SOURCES = t_nextendo_account.m ../hle_account.c ../hle_account_users.c ../hle_nextendo_apple.m ../hle_nextendo_api_apple.m ../hle_bigstack.c ../entry.S
 ACCOUNT_DEPS = t_gate_fixture.h ../nextendo_login_apple.inc $(ACCOUNT_SOURCES) ../nextendo_account.h ../net_socket.h ../hle.h $(GAME_H)
 $(B)/t_nextendo_account: $(ACCOUNT_DEPS) | $(B)
-	$(CLANG) $(SSL_FLAGS) -o $@ $(ACCOUNT_SOURCES) -framework Foundation -framework Security
+	$(CLANG) $(SSL_FLAGS) -o $@ $(ACCOUNT_SOURCES) -framework Foundation -framework Security $(ACCOUNT_IMAGE_FRAMEWORKS)
 $(B)/t_nextendo_account_asan: $(ACCOUNT_DEPS) | $(B)
-	$(CLANG) $(SSL_FLAGS) -fsanitize=address,undefined -mllvm -asan-globals=0 -fno-omit-frame-pointer -o $@ $(ACCOUNT_SOURCES) -framework Foundation -framework Security
+	$(CLANG) $(SSL_FLAGS) -fsanitize=address,undefined -mllvm -asan-globals=0 -fno-omit-frame-pointer -o $@ $(ACCOUNT_SOURCES) -framework Foundation -framework Security $(ACCOUNT_IMAGE_FRAMEWORKS)
 .PHONY: nextendo-account nextendo-account-sanitize
 # The Mac sign-in tool (dm/tools/nextendo_login.m) is built with the account fixtures, so CI compiles it; it signs in only when run by hand
 $(B)/nextendo_login: ../../tools/nextendo_login.m ../nextendo_login_apple.inc | $(B)
