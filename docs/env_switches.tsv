@@ -19,6 +19,7 @@ DM_AUDIO_MUTE	switch	`=1` runs the real Core Audio output path (callback pacing,
 DM_AUDREN_RT	diagnostic	`0` keeps ordinary scheduling for the in-process audio renderer so its default real-time policy can be compared against it
 DM_AUDREN_TRACE	diagnostic	When set, the CPU audio renderer logs every update with the number of frames rendered since the previous one
 DM_AV1_DAV1D	switch	`=1` decodes AV1 movies with dav1d even where VideoToolbox decodes AV1 (Apple M3 and A17 Pro on), to compare the two or to check the path older chips take (`hle_movie_av1.c`)
+DM_BCAT_TEST_GAME	test	Title ID of the committed profile used by the synthetic BCAT launch fixture
 DM_BCAT_TEST_SANITIZE	test	1 builds the synthetic BCAT launch fixture with AddressSanitizer and UndefinedBehaviorSanitizer; not a runtime game switch
 DM_BOOTPROF	diagnostic	When set, logs boot timing: the loader's breakdown (mapping, relocation, probes), Metal library loading, pipeline creation, texture uploads and the first present
 DM_BUNDLE_ID	switch	Overrides the iOS app's bundle ID in `build_ipa.sh` (default `org.nxnative.<title ID in lowercase>`)
@@ -126,6 +127,7 @@ DM_KEEP_ALIAS_CUTS	diagnostic	`=1` (Mac): keeps rewriter cuts marked `ALIAS_CUT`
 DM_KEYS	switch	Scripted input: `<seconds or f<frame>>:<key>[+key][~hold or ~f<frames>][*count/interval],…` presses buttons, sticks, touches and `Shake` at those times; `=@<file>` reads the steps from the file
 DM_LANG	player	Game language as a language code (default `en-US`; the iOS app sets the one the IPA was packed with)
 DM_LAUNCHER	switch	`0` skips the iOS settings screen or the Mac settings window and starts the game at once, with the saved choices (on the Mac also `--no-launcher`)
+DM_LAUNCHER_BUNDLE_ID	player	Bundle ID of the Mac library app to bring forward on Return to Launcher
 DM_LAUNCH_PARAM	path	File whose bytes `oe::TryPopLaunchParameter` returns once; `oe::ExecuteProgram` sets it for the program it starts; a relaunch removes it
 DM_LDN_TRACE	diagnostic	Log LDN bridge sessions and protocol events
 DM_LINK_VTICK	switch	`0` keeps the system's display-link rate on 144 or 165 Hz Mac screens; by default the link counts only the refreshes nearest a steady 1/60 s clock
@@ -495,6 +497,7 @@ DM_TEST_SWKBD_LAG_MS	diagnostic	`=<ms>` sleeps that long between the keyboard ha
 DM_TEST_TESS	test	Path to the native t_tess executable that test_dmsh_tess.py runs the tessellation layout and expansion kernel through on the GPU (`make check_t_tess` sets it)
 DM_TEST_TRANSFORM_FEEDBACK	test	Path to the native t_transform_feedback executable used by the Python feedback tests
 DM_TEST_UP_LOST	diagnostic	`=<batch index>` treats that batch of uploads as dropped, to exercise the re-upload path
+DM_TEST_ZA_SIZE	test	Path to the native t_za_scale runner for the synthetic translated texture-size tests
 DM_THERMAL_CAP	switch	`0` turns off the thermal cap, which holds the frame step at 30 fps (also from 40) while iOS reports a serious or critical thermal state (on by default)
 DM_THR	diagnostic	`=1` logs each SVC (except `SleepThread`) with its first four arguments, and each `CreateThread` with entry, stack, priority and core
 DM_THRCPU	diagnostic	`=<tsv path>[,<seconds>]` writes each thread's CPU time (100% = one core) and the total every interval (default 10 s); on iOS a relative path is under `Documents`, and `Documents/env.txt` can set it
