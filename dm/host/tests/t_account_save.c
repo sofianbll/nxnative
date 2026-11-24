@@ -45,7 +45,8 @@ static void child(const char *exe, const char *mode, const char *save) {
 }
 int main(int argc, char **argv) {
     if (argc != 3) {
-        char root[] = "/private/tmp/t_account_save.XXXXXX", save[1024]; assert(mkdtemp(root));
+        const char *tmp = getenv("TMPDIR"); char root[768], save[1024];
+        snprintf(root, sizeof root, "%s/t_account_save.XXXXXX", tmp && *tmp ? tmp : "/tmp"); assert(mkdtemp(root));
         snprintf(save, sizeof save, "%s/save", root);
         child(argv[0], "--seed", save); child(argv[0], "--restart", save); child(argv[0], "--restart", save);
         assert(!rm_tree(root)); puts("t_account_save: OK (independent commits, failure isolation, two fresh boots)"); return 0;

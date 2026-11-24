@@ -1,14 +1,18 @@
 // nn::account: durable local profiles, process-local open sessions, and the native user selector.
 // Online service identity belongs to the active user (the first user the game opens) only, and requires an explicit provider and an actual unexpired NEX proof.
 // Nintendo Account authorization remains unavailable; OAuth is not a game credential.
-// DM_NICK names user 1 (default Player); the active user is named by the Nextendo username in Nextendo mode unless DM_NICK names it; other users are Player N.
+// DM_NICK names user 1 (default Player); local front ends can name users 2–8 without changing their identities.
 #include "hle.h"
 #include "front.h"
 #include "account_users.h"
 #include "account_local.h"
 #include "nextendo_account.h"
 #include "net_socket.h"
+#include <ImageIO/ImageIO.h>
+#include <fcntl.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 typedef struct { uint64_t v[2]; } Uid;
 typedef struct { uint64_t v[3]; } UserHandle;
@@ -61,10 +65,43 @@ static int list_users(Uid *out, int max, unsigned mask) {
     for (int i = 0; out && i < DM_USERS && n < max; i++) if (mask & (1u << i)) out[n++] = user_uid(i);
     return n;
 }
-static void user_nickname(char *nick, int i) {
+// Validate the entire override before copying at most 32 bytes of complete UTF-8 scalar values.
+static int copy_local_nickname(char *nick, const char *name) {
+    if (!name || !*name) return 0;
+    const unsigned char *p = (const unsigned char *)name;
+    size_t keep = 0;
+    while (*p) {
+        unsigned code = *p++;
+        if (code >= 0x80) {
+            if (code < 0xc2 || code > 0xf4) return 0;
+            int extra = code < 0xe0 ? 1 : code < 0xf0 ? 2 : 3;
+            unsigned minimum = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
+            code &= 0x7f >> (extra + 1);
+            for (int k = 0; k < extra; k++, p++) {
+                if ((*p & 0xc0) != 0x80) return 0;
+                code = (code << 6) | (*p & 0x3f);
+            }
+            if (code < minimum || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return 0;
+        }
+        size_t end = p - (const unsigned char *)name;
+        if (end <= 32) keep = end;
+    }
+    memcpy(nick, name, keep);
+    return 1;
+}
+static void user_nickname(char *nick, int i, int nextendo) {
     memset(nick, 0, 33);
+    char key[24];
+    const char *name = NULL;
+    if (!i) name = getenv("DM_NICK");
+    else if (!nextendo) {
+        snprintf(key, sizeof key, "DM_USER_%d_NAME", i + 1);
+        name = getenv(key);
+    }
+    if (name && nextendo) { strncpy(nick, name, 32); return; }   // legacy selector label
+    if (copy_local_nickname(nick, name)) return;
     if (i) snprintf(nick, 33, "Player %d", i + 1);
-    else { const char *e = getenv("DM_NICK"); strncpy(nick, e ? e : "Player", 32); }
+    else memcpy(nick, "Player", sizeof "Player");
 }
 static Result open_user(UserHandle *h, const Uid *uid) {
     int i = dm_account_user(uid); if (i < 0) return RES_FAIL;
@@ -104,10 +141,10 @@ static Result select_user(Uid *out, const uint8_t *settings, int creator) {
         !(users & (users - 1)) && !settings[0x81]) { *out = k_uid; return RES_OK; }
     int fresh = -1;
     for (int i = 1; i < DM_USERS; i++) if (!((users | excluded) & (1u << i))) { fresh = i; break; }
-    front_user choices[DM_USERS]; int n = 0;
+    front_user choices[DM_USERS]; int n = 0, nextendo = dm_net_nextendo_enabled();
     pthread_mutex_lock(&g_account_lock); unsigned opened = opened_users(); pthread_mutex_unlock(&g_account_lock);
     for (int i = 0; i < DM_USERS; i++) if (eligible & (1u << i)) {
-        choices[n].slot = i; choices[n].open = !!(opened & (1u << i)); user_nickname(choices[n].nickname, i); n++;
+        choices[n].slot = i; choices[n].open = !!(opened & (1u << i)); user_nickname(choices[n].nickname, i, nextendo); n++;
     }
     int skip = settings && settings[0x82];
     if (!n && fresh < 0 && !skip) return RES_ACC_CANCELED;
@@ -145,10 +182,12 @@ HLE_FORCE("_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE", "gets the Ui
     out->v[0] = h->v[0]; out->v[1] = h->v[1]; return RES_OK;
 }
 // nn::account::Nickname = struct { char name[33]; }, UTF-8. User 1: DM_NICK first. The active user in Nextendo mode: then the signed-in account's username (what other
-// players and the Nextendo site see), read once and kept, as games ask for it often. Else Player for user 1, Player N for the other registered users
+// players and the Nextendo site see), read once and kept. In local modes use the same name as the selector.
 // A wait hook: the first call in Nextendo mode may fetch the sign-in over the network (hle_nextendo_login_apple.m)
-HLE_FORCE_WAIT("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", "user 1's DM_NICK, else the active user's Nextendo username in Nextendo mode, else Player (user 1) or Player N", Result, h_acc_GetNick, char *nick, const Uid *uid) {
+HLE_FORCE_WAIT("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", "configured local name or default; Nextendo keeps its existing naming policy", Result, h_acc_GetNick, char *nick, const Uid *uid) {
     int user = dm_account_user(uid); if (user < 0) return RES_FAIL;
+    int nextendo = dm_net_nextendo_enabled();
+    if (!nextendo) { user_nickname(nick, user, 0); return RES_OK; }
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; static char account[33];
     const char *e = user ? NULL : getenv("DM_NICK");
     memset(nick, 0, 33);
@@ -156,13 +195,13 @@ HLE_FORCE_WAIT("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", "user 1
         size_t n = strlen(e); if (n > 32) { n = 32; while (n && ((unsigned char)e[n] & 0xc0) == 0x80) n--; }
         memcpy(nick, e, n); return RES_OK;
     }
-    if (dm_net_nextendo_enabled() && dm_account_uid_exists(uid)) {
+    if (dm_account_uid_exists(uid)) {
         dm_guest_host_wait_begin(); pthread_mutex_lock(&lock);   // a caller behind a fetch frees its guest core
         if (!account[0] && !dm_nextendo_account_username(account)) LOG("account: nickname from the Nextendo account");
         memcpy(nick, account, 33); pthread_mutex_unlock(&lock); dm_guest_host_wait_end();
         if (nick[0]) return RES_OK;
     }
-    user_nickname(nick, user);
+    user_nickname(nick, user, 1);
     return RES_OK;
 }
 
@@ -285,9 +324,90 @@ static const char k_profile_jpeg[] =
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x3f\xff\xd9";
-HLE_FORCE("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", "user profile image: the local user's, a plain 256x256 JPEG", Result, h_acc_LoadImage, uint64_t *n, void *buf, uint64_t sz, const Uid *uid) {
-    (void)uid; uint64_t len = sizeof k_profile_jpeg - 1;
-    if (buf) memcpy(buf, k_profile_jpeg, sz < len ? sz : len);
+enum { PROFILE_JPEG_SIDE = 256, PROFILE_JPEG_MAX = 128 * 1024 };
+typedef struct { const void *bytes; size_t len; int checked; } profile_image;
+static int profile_dimension(CFDictionaryRef props, CFStringRef key) {
+    int value = 0;
+    CFNumberRef v = props ? CFDictionaryGetValue(props, key) : NULL;
+    return v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue(v, kCFNumberIntType, &value) ? value : 0;
+}
+static const char *check_profile_jpeg(const uint8_t *bytes, size_t len) {
+    if (len < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return "not a JPEG";
+    if (bytes[len - 2] != 0xff || bytes[len - 1] != 0xd9) return "missing JPEG end marker";
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, bytes, len, kCFAllocatorNull);
+    CGImageSourceRef source = data ? CGImageSourceCreateWithData(data, NULL) : NULL;
+    const char *why = "invalid JPEG";
+    CFStringRef type = source ? CGImageSourceGetType(source) : NULL;
+    if (type && CFEqual(type, CFSTR("public.jpeg")) && CGImageSourceGetCount(source) == 1) {
+        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(source, 0, NULL);
+        if (props && (profile_dimension(props, kCGImagePropertyPixelWidth) != PROFILE_JPEG_SIDE ||
+                      profile_dimension(props, kCGImagePropertyPixelHeight) != PROFILE_JPEG_SIDE)) why = "JPEG is not 256x256";
+        else if (props && CGImageSourceGetStatusAtIndex(source, 0) == kCGImageStatusComplete) {
+            const void *key = kCGImageSourceShouldCacheImmediately, *value = kCFBooleanTrue;
+            CFDictionaryRef opts = CFDictionaryCreate(NULL, &key, &value, 1,
+                                                       &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            CGImageRef image = opts ? CGImageSourceCreateImageAtIndex(source, 0, opts) : NULL;
+            if (image) { why = NULL; CFRelease(image); }
+            if (opts) CFRelease(opts);
+        }
+        if (props) CFRelease(props);
+    }
+    if (source) CFRelease(source);
+    if (data) CFRelease(data);
+    return why;
+}
+static const char *load_profile_image(profile_image *image, const char *path) {
+    if (*path != '/') return "expected an absolute local path";
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return "cannot open the file";
+    struct stat st;
+    const char *why = "not a regular file";
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        why = "file is empty or larger than 128 KiB";
+        if (st.st_size > 0 && st.st_size <= PROFILE_JPEG_MAX) {
+            size_t len = (size_t)st.st_size;
+            uint8_t *bytes = malloc(len + 1);
+            FILE *file = bytes ? fdopen(fd, "rb") : NULL;
+            why = "cannot read the file";
+            if (file) {
+                // Read one extra byte to detect growth without ever reading an unbounded file.
+                size_t got = fread(bytes, 1, len + 1, file);
+                if (got == len && !ferror(file)) why = check_profile_jpeg(bytes, len);
+                fclose(file); fd = -1;
+            }
+            if (why) free(bytes);
+            else { image->bytes = bytes; image->len = len; }
+        }
+    }
+    if (fd >= 0) close(fd);
+    return why;
+}
+HLE_FORCE_WAIT("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", "configured local JPEG or the plain 256x256 JPEG", Result, h_acc_LoadImage, uint64_t *n, void *buf, uint64_t sz, const Uid *uid) {
+    const void *bytes = k_profile_jpeg; size_t len = sizeof k_profile_jpeg - 1;
+    int slot = dm_uid_user(uid);
+    if (slot >= 0 && !dm_net_nextendo_enabled()) {
+        char key[24]; snprintf(key, sizeof key, "DM_USER_%d_IMAGE", slot + 1);
+        const char *path = getenv(key);
+        if (path) {
+            // Cache one snapshot (or rejection) per configured slot for stable size queries and copies.
+            static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+            static profile_image images[DM_USERS];
+            dm_guest_host_wait_begin();
+            if (dm_account_user(uid) == slot) {
+                pthread_mutex_lock(&lock);
+                profile_image *image = &images[slot];
+                if (!image->checked) {
+                    const char *why = load_profile_image(image, path);
+                    image->checked = 1;
+                    if (why) LOG("[RED] account: user %d profile image ignored: %s", slot + 1, why);
+                }
+                if (image->bytes) { bytes = image->bytes; len = image->len; }
+                pthread_mutex_unlock(&lock);
+            }
+            dm_guest_host_wait_end();
+        }
+    }
+    if (buf) memcpy(buf, bytes, sz < len ? sz : len);
     if (n) *n = len; return RES_OK;
 }
 // The save-data thumbnail is what the system's data management screen shows next to a save (The Great Ace Attorney Chronicles, SDK 10); the host has no such screen and keeps none
