@@ -65,7 +65,9 @@ int save_sync_after_exit(const char *save, const char *title);   // the Mac laun
 // Copies the cloud's file to a local one; the iPhone app goes through NSFileCoordinator, which downloads a file iCloud has only listed (SaveSync.m).
 // 1 = copied, 0 = there is none, -1 = failed
 int front_save_sync_fetch(const char *cloud, const char *local);
-// Puts a local file at the cloud path, replacing the file there as a whole. 1 = done
-int front_save_sync_store(const char *local, const char *cloud);
+// Puts a local file at the cloud path as a whole; create_only requires an absent file and placeholder. 1 = done, 0 = failed, -1 = conflict.
+int front_save_sync_store(const char *local, const char *cloud, int create_only);
+// Publish the sibling staging file (iOS calls this inside its coordinated write). Same result as store; the caller cleans up on failure.
+int ss_publish_cloud(const char *part, const char *cloud, int create_only);
 // Clones the committed save folder `dir` to `to` while no Commit can swap it (hle_fs.c takes its lock; the default, with no host running, does not need one). 0 on success
 int dm_fs_clone_committed(const char *dir, const char *to);

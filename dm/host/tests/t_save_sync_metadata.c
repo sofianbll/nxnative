@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int fail_open, fail_write, fail_close, fail_rename, cleanup_errno;
@@ -60,10 +61,19 @@ static int holds(const char *dir, const char *text);
 // The app killed: after `crash_after` more renames and swaps succeed, the next one's caller never comes back (crash_jmp)
 static int crash_after = -1; static jmp_buf crash_jmp;
 static void crash_point(void) { if (crash_after > 0 && !--crash_after) { crash_after = -1; longjmp(crash_jmp, 1); } }
+static const char *arriving_save;
+static int kill_before_store;
+static void before_store(const char *from, const char *to) {
+    if (!ends(from, ".nosync")) return;
+    if (kill_before_store) _exit(77);
+    if (arriving_save && link(arriving_save, to)) abort();
+    arriving_save = NULL;
+}
 static int test_rename(const char *from, const char *to) {
     renames++;
     if (fail_rename) { errno = EROFS; return -1; }
     if (faulted(1, from, to)) return -1;
+    before_store(from, to);
     int r = rename(from, to);
     if (*staging && holds(staging, "original")) staging_held = 1;
     if (!r) crash_point();
@@ -71,6 +81,7 @@ static int test_rename(const char *from, const char *to) {
 }
 static int test_renamex_np(const char *from, const char *to, unsigned flags) {
     if (faulted(2, from, to)) return -1;
+    before_store(from, to);
     int r = renamex_np(from, to, flags);
     if (*staging && holds(staging, "original")) staging_held = 1;
     if (!r) crash_point();
@@ -304,8 +315,51 @@ static void fetch_cases(const char *folder) {
     CHECK(file_is(dst, "newer") && holds_only(dir, "cloud.dmsync"), "the late fetch leaves the later attempt's file as it was and removes only its own");
     test_unlink(dst); test_unlink(src); test_unlink(fifo); rmdir(dir);
 }
+
+static void create_only_cases(const char *folder) {
+    const char *name = "local:none", *title = "0100000000010000";
+    char save[PATH_MAX], a[PATH_MAX], remote[PATH_MAX], cloud[PATH_MAX], cf[PATH_MAX], meta[PATH_MAX], backups[PATH_MAX], line[512];
+    snprintf(save, sizeof save, "%s/local", folder); mkdirs(save);
+    snprintf(a, sizeof a, "%s/a", save); put(a, "my progress");
+    snprintf(cloud, sizeof cloud, "%s/%s", folder, title); mkdirs(cloud);
+    snprintf(cf, sizeof cf, "%s/save.dmsync", cloud);
+    snprintf(meta, sizeof meta, "%s.sync", save);
+    snprintf(backups, sizeof backups, "%s-backups", save);
+    cloud_bundle(folder, 1, remote, sizeof remote);
+    ss_meta expected, actual;
+    if (ss_read(remote, NULL, &expected)) abort();
+    setenv("DM_SAVE_SYNC", cloud, 1);
+    setenv("DM_SAVE_SYNC_CHOICE", "local:none", 1);
+    for (int kill = 0; kill <= 1; kill++) {
+        write_base(save, old_hash);
+        pid_t pid = fork();
+        if (pid < 0) abort();
+        if (!pid) {
+            kill_before_store = kill;
+            arriving_save = kill ? NULL : remote;
+            if (save_sync_mount(save, title)) _exit(2);
+            _exit(save_sync_flush(2000) == 0 ? 0 : 3);
+        }
+        int st;
+        if (waitpid(pid, &st, 0) != pid) abort();
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == (kill ? 77 : 0), "the first store was interrupted or refused");
+        char base[SS_HASH + 1]; read_base(save, base);
+        CHECK(!strcmp(base, old_hash), "the old base survives until a successful send");
+        if (!kill) {
+            CHECK(!ss_read(cf, NULL, &actual) && !strcmp(actual.hash, expected.hash), "the cloud save appearing at the final rename is not replaced");
+            CHECK(holds(backups, "my progress") == 1 && is(a, "my progress"), "the local progress is kept live and in a conflict backup");
+            unlink(cf);
+        }
+        CHECK(!save_sync_after_exit(save, title) && access(cf, F_OK), "the Mac launcher does not replay the local:none attempt");
+        CHECK(!save_sync_report(save, title, cloud, 0, line, sizeof line) && strstr(line, "conflict=1"), "the next report still sees a missing-save conflict");
+    }
+    unsetenv("DM_SAVE_SYNC_CHOICE"); unsetenv("DM_SAVE_SYNC");
+    unlink(meta);
+}
+
 int main(void) {
-    char folder[] = "/tmp/dm-save-sync-metadata-XXXXXX", save[PATH_MAX], path[PATH_MAX];
+    char folder[PATH_MAX], save[PATH_MAX], path[PATH_MAX]; const char *tmp = getenv("TMPDIR");
+    snprintf(folder, sizeof folder, "%s/dm-save-sync-metadata-XXXXXX", tmp ? tmp : "/tmp");
     if (!mkdtemp(folder)) return 1;
     snprintf(save, sizeof save, "%s/save", folder);
     run_case(save, "open failure", 1, 0, 0, 0, EACCES);
@@ -315,6 +369,7 @@ int main(void) {
     run_case(save, "rename failure", 0, 0, 0, 1, EROFS);
     run_case(save, "success", 0, 0, 0, 0, 0);
     snprintf(path, sizeof path, "%s.sync", save); unlink(path);
+    create_only_cases(folder);
     {
         char root[PATH_MAX], both[PATH_MAX], one[PATH_MAX]; const char *name;
         struct fault none = {0};
@@ -336,7 +391,7 @@ int main(void) {
         rm_tree(root);
     }
     fetch_cases(folder);
-    rmdir(folder);
+    rm_tree(folder);
     printf("save-sync metadata: %d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
