@@ -10,6 +10,10 @@ void dm_thread_service_connect(void) {}   // threads started so far have nothing
 void mtl_present_screen(uint32_t w, uint32_t h) { (void)w; (void)h; }   // loader.c: a screen taller than 16:9; no renderer here
 static dm_net_mode_t mode;
 dm_net_mode_t dm_net_mode(void) { return mode; }
+static void fixture_dir(char *dir, size_t cap, const char *name) {
+    const char *tmp = getenv("TMPDIR");
+    assert(snprintf(dir, cap, "%s/%s.XXXXXX", tmp ? tmp : "/tmp", name) < (int)cap && mkdtemp(dir));
+}
 
 // 40 fps (loader.c, compiled here): only a stub that takes ticks of 1/120 s (the FRAME_STEP_120 capability in its fixups table) gets it; the loader writes the step's unit (+0x38)
 // for it, 120, at every start, and 0 for every other stub. Elsewhere DM_FPS_TARGET=40 holds 30
@@ -37,8 +41,8 @@ static void fps_40(void) {
 
 // ALIAS_CUT rows in fixups.tsv: restored at load on a 64 GB Mac alias region, kept under a smaller DM_ALIAS_SIZE or DM_KEEP_ALIAS_CUTS=1, and fail-closed on byte mismatch.
 static void alias_cuts(void) {
-    char dir[] = "/tmp/dm_alias_cut_XXXXXX";
-    assert(mkdtemp(dir));
+    char dir[PATH_MAX];
+    fixture_dir(dir, sizeof dir, "dm-alias-cut");
     char path[256]; snprintf(path, sizeof path, "%s/test.fixups.tsv", dir);
     FILE *f = fopen(path, "w"); assert(f);
     fputs("# PATCH_OFF\t0x10000\n# KEY_PAGE_OFF\t0x8000\n# KEY_PAGE_SIZE\t0x4000\n"
@@ -123,8 +127,8 @@ static void load(int i) { assert(h_ro_LoadModule(&handles[i - 1], raw[i - 1], NU
 static void unload(int i) { h_ro_UnloadModule(&handles[i - 1]); assert(!g_mod[i].loaded); }
 
 static void module_variants(void) {
-    char dir[] = "/tmp/nro-variants.XXXXXX", cdir[128], ndir[128], main_mod[160], sdk_mod[160], patch[160], metadata[160];
-    assert(mkdtemp(dir));
+    char dir[PATH_MAX], cdir[PATH_MAX], ndir[PATH_MAX], main_mod[PATH_MAX], sdk_mod[PATH_MAX], patch[PATH_MAX], metadata[PATH_MAX];
+    fixture_dir(dir, sizeof dir, "nro-variants");
     snprintf(cdir, sizeof cdir, "%s/codemods", dir); assert(!mkdir(cdir, 0700));
     snprintf(ndir, sizeof ndir, "%s/nextendo", dir); assert(!mkdir(ndir, 0700));
     snprintf(main_mod, sizeof main_mod, "%s/main.fixups.tsv", cdir);
@@ -137,22 +141,28 @@ static void module_variants(void) {
     assert(!setenv("DM_MODS", dir, 1) && !unsetenv("DM_MODS_OFF"));
     module_t main = {.name = "main"}, sdk = {.name = "sdk"};
     nextendo_main(dir);
-    int want = want_code_mods(cdir);
+    int want = want_code_mods();
     assert(!strcmp(module_dir(&main, dir, cdir, want), cdir) && main.code_mods);
     assert(!strcmp(module_dir(&sdk, dir, cdir, want), cdir) && sdk.code_mods);
     mode = DM_NET_NEXTENDO;
     nextendo_main(dir);
-    want = want_code_mods(cdir);
+    want = want_code_mods();
     assert(!strcmp(module_dir(&main, dir, cdir, want), ndir) && !main.code_mods);
     assert(!strcmp(module_dir(&sdk, dir, cdir, want), dir) && !sdk.code_mods);
     assert(!unlink(main_mod));
-    want = want_code_mods(cdir);
+    want = want_code_mods();
     assert(!strcmp(module_dir(&main, dir, cdir, want), ndir) && !main.code_mods);
-    assert(!strcmp(module_dir(&sdk, dir, cdir, want), cdir) && sdk.code_mods);
+    assert(!strcmp(module_dir(&sdk, dir, cdir, want), dir) && !sdk.code_mods);
     assert(!unlink(patch)); nextendo_main(dir);
-    assert(!strcmp(module_dir(&main, dir, cdir, want_code_mods(cdir)), dir) && !main.code_mods);
-    assert(!setenv("DM_MODS_OFF", "nextendo", 1) && !want_code_mods(cdir));
-    assert(!unlink(sdk_mod) && !unlink(metadata));
+    FILE *f = fopen(main_mod, "w"); assert(f && !fclose(f));
+    assert(!strcmp(module_dir(&main, dir, cdir, want_code_mods()), dir) && !main.code_mods);
+    assert(!strcmp(module_dir(&sdk, dir, cdir, want_code_mods()), dir) && !sdk.code_mods);
+    mode = DM_NET_AUTO;
+    assert(!setenv("DM_NEXTENDO_ROUTES", "synthetic", 1) && !want_code_mods());
+    unsetenv("DM_NEXTENDO_ROUTES");
+    assert(want_code_mods());
+    assert(!setenv("DM_MODS_OFF", "nextendo", 1) && !want_code_mods());
+    assert(!unlink(main_mod) && !unlink(sdk_mod) && !unlink(metadata));
     assert(!rmdir(ndir) && !rmdir(cdir) && !rmdir(dir));
     unsetenv("DM_MODS"); unsetenv("DM_MODS_OFF"); mode = DM_NET_OFFLINE;
     puts("module variants: Nextendo main, all-or-nothing code mods, and no-patch fallback: OK");

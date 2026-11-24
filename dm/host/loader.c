@@ -1103,11 +1103,10 @@ static int has_code_mods(const char *cdir, const char *name) {
     char path[1200]; snprintf(path, sizeof path, "%s/%s.fixups.tsv", cdir, name);
     return !access(path, F_OK);
 }
-static int want_code_mods(const char *cdir) {
+static int want_code_mods(void) {
     if (TARGET_OS_IPHONE || !dm_mods_code_wanted()) return 0;
-    // Nextendo needs its signed main; code mods are a single set, so never load a partial set or stack the two variants.
-    if (g_nextendo_dir[0] && has_code_mods(cdir, "main")) {
-        LOG("mods: code patches are off for this session: Nextendo's patched main takes priority");
+    if (dm_net_nextendo_enabled()) {
+        LOG("mods: code patches are off for this Nextendo session");
         return 0;
     }
     return 1;
@@ -1122,7 +1121,7 @@ void load_modules(const char *dir, const char **names, int n) {
     strlcpy(g_module_dir, dir, sizeof g_module_dir);
     nextendo_main(dir);
     static char cdir[1100]; snprintf(cdir, sizeof cdir, "%s/codemods", dir);
-    int want = want_code_mods(cdir);
+    int want = want_code_mods();
     // Map everything and parse the symbol tables first, then relocate all at once (cross-module symbols must all be in place first)
     // DM_BOOTPROF: breakdown of ① host loading (milliseconds), to set the upper bound for ③ pre-relocation / mmap
     uint64_t t0 = now_ns(), tm = 0, tp = 0, tg = 0, tr = 0, t;
