@@ -31,7 +31,7 @@
 #include "save_sync.h"
 
 extern char **environ;
-int dm_mac_launcher(void);   // Launcher.swift: 1 = Play (the settings are in the environment), 0 = the player quit, 2 = no window (apply the saved choices here)
+int dm_mac_launcher(void);   // Launcher.swift: 0 = Quit, 1 = Play, 2 = no window or save check, 3 = hidden window with save choice handled
 void dm_mac_save_check_without_question(void);
 int dm_mac_microphone_consent(void);
 static pid_t g_child;
@@ -333,7 +333,7 @@ int main(int argc, char **argv) {
     if (!window) fprintf(stderr, "launcher: no settings window (DM_LAUNCHER=0 or --no-launcher)\n");
     int shown = window ? dm_mac_launcher() : 2;
     if (!shown) return 0;   // Quit: no game
-    if (shown == 2) saved_choices();
+    if (shown >= 2) saved_choices();
     cloud_saves_folder();
     const char *sync = getenv("DM_SAVE_SYNC"), *choice = getenv("DM_SAVE_SYNC_CHOICE");
     if (shown == 2 && sync && *sync && strcmp(sync, "0") && (!choice || !*choice || !strcmp(choice, "ask"))) dm_mac_save_check_without_question();
@@ -367,9 +367,11 @@ int main(int argc, char **argv) {
     struct sigaction sa = {.sa_handler = forward};   // no SA_RESTART: waitpid below sees EINTR and waits again
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+    int save_exit = save_sync_prepare_exit(temp);
     char *host_argv[] = {host, dm, NULL};
     int err = posix_spawn(&g_child, host, NULL, NULL, host_argv, environ);
     if (err) {
+        if (save_exit >= 0) close(save_exit);
         if (*private_routes) removefile(private_routes, NULL, REMOVEFILE_RECURSIVE);
         fprintf(stderr, "[RED] launcher: cannot start %s: %s\n", host, strerror(err)); return 1;
     }
@@ -377,10 +379,11 @@ int main(int argc, char **argv) {
     pid_t waited;
     do { waited = waitpid(g_child, &status, 0); } while (waited < 0 && errno == EINTR);
     if (*private_routes) removefile(private_routes, NULL, REMOVEFILE_RECURSIVE);
-    if (waited < 0) return 1;
+    if (waited < 0) { if (save_exit >= 0) close(save_exit); return 1; }
     // Cloud saves (DM_SAVE_SYNC, dm/host/save_sync.h): what the host committed and had not sent yet goes now, after a crash too (the committed save is whole whatever the host was doing)
     // DM_SAVE as the host had it: an env file or the launch environment may have set another folder than this app's own
-    if (!save_sync_after_exit(getenv("DM_SAVE"), id)) fprintf(stderr, "launcher: the save did not reach the cloud; it will be checked at the next start\n");
+    if (!save_sync_after_host(getenv("DM_SAVE"), id, save_exit, SS_EXIT_MS)) fprintf(stderr, "launcher: cloud publication was not confirmed; the save will be checked at the next start\n");
+    if (save_exit >= 0) close(save_exit);
     if (WIFSIGNALED(status)) { fprintf(stderr, "launcher: the host stopped on signal %d\n", WTERMSIG(status)); return 128 + WTERMSIG(status); }
     fprintf(stderr, "launcher: the host exited with %d\n", WEXITSTATUS(status));
     return WEXITSTATUS(status);

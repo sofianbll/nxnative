@@ -18,10 +18,12 @@
 
 static int fail_open, fail_write, fail_close, fail_rename, cleanup_errno;
 static int closes, renames, unlinks, metadata_fd;
+static int slow_archive;
 static FILE *metadata;
 static char diagnostic[2048];
 
 static FILE *test_fopen(const char *path, const char *mode) {
+    if (slow_archive && !strcmp(mode, "rb") && strstr(path, "/report-")) usleep(500000);
     if (!strcmp(mode, "w")) {
         if (fail_open) { errno = EACCES; return NULL; }
         metadata = fopen(path, mode);
@@ -62,11 +64,27 @@ static int holds(const char *dir, const char *text);
 static int crash_after = -1; static jmp_buf crash_jmp;
 static void crash_point(void) { if (crash_after > 0 && !--crash_after) { crash_after = -1; longjmp(crash_jmp, 1); } }
 static const char *arriving_save;
+static int replace_at_store;
 static int kill_before_store;
+static int full_store, full_backup;
+static int slow_store;
+static int test_fsync(int fd) {
+    char path[PATH_MAX];
+    if (slow_store && !fcntl(fd, F_GETPATH, path) && ends(path, ".nosync")) usleep(500 * 1000);
+    return fsync(fd);
+}
+static ssize_t test_write(int fd, const void *buf, size_t n) {
+    char path[PATH_MAX];
+    if ((full_store || full_backup) && !fcntl(fd, F_GETPATH, path) &&
+        ((full_store && ends(path, ".nosync")) || (full_backup && strstr(path, "-backups/") && ends(path, "/save/a")))) {
+        errno = ENOSPC; return -1;
+    }
+    return write(fd, buf, n);
+}
 static void before_store(const char *from, const char *to) {
     if (!ends(from, ".nosync")) return;
     if (kill_before_store) _exit(77);
-    if (arriving_save && link(arriving_save, to)) abort();
+    if (arriving_save && (replace_at_store ? rename(arriving_save, to) : link(arriving_save, to))) abort();
     arriving_save = NULL;
 }
 static int test_rename(const char *from, const char *to) {
@@ -99,6 +117,8 @@ static int test_unlink(const char *path) {
 #define rename test_rename
 #define unlink test_unlink
 #define renamex_np test_renamex_np
+#define write test_write
+#define fsync test_fsync
 #include "../save_sync.c"
 #undef fopen
 #undef fprintf
@@ -106,6 +126,8 @@ static int test_unlink(const char *path) {
 #undef rename
 #undef unlink
 #undef renamex_np
+#undef write
+#undef fsync
 
 static int checks, failures;
 #define CHECK(c, label) do { checks++; if (!(c)) { failures++; fprintf(stderr, "FAIL: %s (%s)\n", name, label); } } while (0)
@@ -303,17 +325,67 @@ static void fetch_cases(const char *folder) {
     snprintf(fifo, sizeof fifo, "%s/cloud.fifo", folder); snprintf(src, sizeof src, "%s/cloud.dmsync", folder); snprintf(none, sizeof none, "%s/none.dmsync", folder);
     snprintf(dst, sizeof dst, "%s/cloud.dmsync", dir);
     put(src, "newer");
-    CHECK(fetch_timed(none, dst, 2000) == 0 && holds_only(dir, NULL), "no cloud file: 0, nothing left");
-    CHECK(fetch_timed(src, dst, 2000) == 1 && file_is(dst, "newer") && holds_only(dir, "cloud.dmsync"), "a fetch in time: the file at its place, nothing else");
+    CHECK(fetch_timed(none, dst, 2000, 0, NULL) == 0 && holds_only(dir, NULL), "no cloud file: 0, nothing left");
+    CHECK(fetch_timed(src, dst, 2000, 0, NULL) == 1 && file_is(dst, "newer") && holds_only(dir, "cloud.dmsync"), "a fetch in time: the file at its place, nothing else");
     test_unlink(dst);
     if (mkfifo(fifo, 0644)) abort();
-    CHECK(fetch_timed(fifo, dst, 100) == -1 && holds_only(dir, NULL), "a fetch that does not come in time: -1");
-    CHECK(fetch_timed(src, dst, 2000) == 1 && file_is(dst, "newer"), "the next attempt's fetch");
+    CHECK(fetch_timed(fifo, dst, 100, 0, NULL) == -1 && holds_only(dir, NULL), "a fetch that does not come in time: -1");
+    CHECK(fetch_timed(src, dst, 2000, 0, NULL) == 1 && file_is(dst, "newer"), "the next attempt's fetch");
     int w = open(fifo, O_WRONLY); if (w < 0 || write(w, "older", 5) != 5) abort();
     close(w);   // the first fetch goes on now: it copies "older", finds itself dropped and removes its file
     usleep(300 * 1000);
     CHECK(file_is(dst, "newer") && holds_only(dir, "cloud.dmsync"), "the late fetch leaves the later attempt's file as it was and removes only its own");
     test_unlink(dst); test_unlink(src); test_unlink(fifo); rmdir(dir);
+
+    name = "the deadline includes archive validation";
+    const char *title = "0100000000010000";
+    char cloud[PATH_MAX], bundle[PATH_MAX], save[PATH_MAX], line[512];
+    snprintf(cloud, sizeof cloud, "%s/deadline/%s", folder, title); mkdirs(cloud);
+    snprintf(bundle, sizeof bundle, "%s/save.dmsync", cloud);
+    snprintf(save, sizeof save, "%s/deadline-local", folder);
+    char packed[PATH_MAX]; cloud_bundle(folder, 0, packed, sizeof packed);
+    if (rename(packed, bundle)) abort();
+    pid_t pid = fork();
+    if (pid < 0) abort();
+    if (!pid) {
+        slow_archive = 1;
+        uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        int result = save_sync_report(save, title, cloud, 100, line, sizeof line);
+        _exit(result || !strstr(line, "cloud=-1") || clock_gettime_nsec_np(CLOCK_MONOTONIC) - start > 350 * 1000 * 1000 ? 4 : 0);
+    }
+    int st;
+    if (waitpid(pid, &st, 0) != pid) abort();
+    CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "a late validation returns unreadable without blocking the report");
+}
+
+static void replacement_race(const char *folder) {
+    const char *name = "remote save changes during an ordinary replacement", *title = "0100000000010000";
+    char save[PATH_MAX], a[PATH_MAX], cloud[PATH_MAX], cf[PATH_MAX], newer[PATH_MAX], **names;
+    size_t n;
+    ss_meta base, their_new, actual;
+    snprintf(save, sizeof save, "%s/race-local", folder); mkdirs(save);
+    snprintf(a, sizeof a, "%s/a", save); put(a, "shared base");
+    snprintf(cloud, sizeof cloud, "%s/race-cloud/%s", folder, title); mkdirs(cloud);
+    snprintf(cf, sizeof cf, "%s/save.dmsync", cloud);
+    if (ss_pack(save, title, cf, &base)) abort();
+    write_base(save, base.hash);
+    cloud_bundle(folder, 1, newer, sizeof newer);
+    if (ss_read(newer, NULL, &their_new)) abort();
+    put(a, "local progress");
+    setenv("DM_SAVE_SYNC", cloud, 1);
+    arriving_save = newer; replace_at_store = 1;
+    CHECK(save_sync_after_exit(save, title) == 1 && !arriving_save, "the ordinary store reached publication after the other device");
+    replace_at_store = 0;
+    CHECK(!ss_read(cf, NULL, &actual) && strcmp(actual.hash, their_new.hash), "the new local save was published");
+    if (names_of(cloud, &names, &n)) abort();
+    int kept = 0;
+    for (size_t i = 0; i < n; i++) {
+        char p[PATH_MAX]; snprintf(p, sizeof p, "%s/%s", cloud, names[i]);
+        if (strcmp(p, cf) && !ss_read(p, NULL, &actual) && !strcmp(actual.hash, their_new.hash)) kept++;
+    }
+    free_names(names, n);
+    CHECK(kept == 1 && is(a, "local progress"), "the exact displaced remote progress is recoverable and local progress is intact");
+    unsetenv("DM_SAVE_SYNC");
 }
 
 static void create_only_cases(const char *folder) {
@@ -330,13 +402,19 @@ static void create_only_cases(const char *folder) {
     if (ss_read(remote, NULL, &expected)) abort();
     setenv("DM_SAVE_SYNC", cloud, 1);
     setenv("DM_SAVE_SYNC_CHOICE", "local:none", 1);
-    for (int kill = 0; kill <= 1; kill++) {
-        write_base(save, old_hash);
+    ss_meta original;
+    if (ss_scan(save, &original)) abort();
+    for (int mode = 0; mode <= 3; mode++) {
+        int kill = mode == 1;
+        const char *old_base = mode == 2 ? original.hash : old_hash;
+        write_base(save, old_base);
         pid_t pid = fork();
         if (pid < 0) abort();
         if (!pid) {
             kill_before_store = kill;
-            arriving_save = kill ? NULL : remote;
+            full_store = mode == 2;
+            full_backup = mode == 3;
+            arriving_save = mode == 0 || mode == 3 ? remote : NULL;
             if (save_sync_mount(save, title)) _exit(2);
             _exit(save_sync_flush(2000) == 0 ? 0 : 3);
         }
@@ -344,10 +422,11 @@ static void create_only_cases(const char *folder) {
         if (waitpid(pid, &st, 0) != pid) abort();
         CHECK(WIFEXITED(st) && WEXITSTATUS(st) == (kill ? 77 : 0), "the first store was interrupted or refused");
         char base[SS_HASH + 1]; read_base(save, base);
-        CHECK(!strcmp(base, old_hash), "the old base survives until a successful send");
-        if (!kill) {
+        CHECK(!strcmp(base, old_base), "the old base survives until a successful send");
+        if (mode == 0 || mode == 3) {
             CHECK(!ss_read(cf, NULL, &actual) && !strcmp(actual.hash, expected.hash), "the cloud save appearing at the final rename is not replaced");
-            CHECK(holds(backups, "my progress") == 1 && is(a, "my progress"), "the local progress is kept live and in a conflict backup");
+            if (!mode) CHECK(holds(backups, "my progress") == 1 && is(a, "my progress"), "the local progress is kept live and in a conflict backup");
+            else CHECK(count_backups(save) == 1 && is(a, "my progress"), "an incomplete backup does not count; the earlier complete backup and live save stay");
             unlink(cf);
         }
         CHECK(!save_sync_after_exit(save, title) && access(cf, F_OK), "the Mac launcher does not replay the local:none attempt");
@@ -355,6 +434,80 @@ static void create_only_cases(const char *folder) {
     }
     unsetenv("DM_SAVE_SYNC_CHOICE"); unsetenv("DM_SAVE_SYNC");
     unlink(meta);
+}
+
+static void failed_cloud_backup(const char *folder) {
+    const char *name = "cloud backup on a full disk", *title = "0100000000010000";
+    char save[PATH_MAX], a[PATH_MAX], cloud[PATH_MAX], cf[PATH_MAX], remote[PATH_MAX], choice[SS_HASH + 7], old[PATH_MAX];
+    ss_meta remote_meta;
+    snprintf(save, sizeof save, "%s/full-local", folder); mkdirs(save);
+    snprintf(a, sizeof a, "%s/a", save); put(a, "local progress");
+    snprintf(cloud, sizeof cloud, "%s/full-cloud/%s", folder, title); mkdirs(cloud);
+    snprintf(cf, sizeof cf, "%s/save.dmsync", cloud);
+    cloud_bundle(folder, 1, remote, sizeof remote);
+    if (ss_read(remote, NULL, &remote_meta) || link(remote, cf)) abort();
+    snprintf(choice, sizeof choice, "local:%s", remote_meta.hash);
+    for (int i = 1; i <= KEEP_BACKUPS; i++) { snprintf(old, sizeof old, "%s-backups/2020-01-%02d 00.00.00 cloud", save, i); mkdirs(old); }
+    snprintf(old, sizeof old, "%s-backups/2020-01-01 00.00.00 cloud", save);
+    pid_t pid = fork();
+    if (pid < 0) abort();
+    if (!pid) {
+        setenv("DM_SAVE_SYNC", cloud, 1); setenv("DM_SAVE_SYNC_CHOICE", choice, 1); full_backup = 1;
+        _exit(save_sync_mount(save, title) || save_sync_flush(2000) ? 3 : 0);
+    }
+    int st;
+    if (waitpid(pid, &st, 0) != pid) abort();
+    CHECK(WIFEXITED(st) && !WEXITSTATUS(st), "a failed backup prevents a send");
+    CHECK(!access(old, F_OK), "a partial backup does not prune the oldest complete backup");
+    ss_meta actual;
+    CHECK(!ss_read(cf, NULL, &actual) && !strcmp(actual.hash, remote_meta.hash) && is(a, "local progress"), "both active versions stay whole");
+}
+
+static void mac_exit_cases(const char *folder) {
+    const char *name = "Mac post-exit send uses the actual mount decision", *title = "0100000000010000";
+    char save[PATH_MAX], a[PATH_MAX], cf[PATH_MAX], hidden[PATH_MAX], dir[PATH_MAX], report[512];
+    snprintf(save, sizeof save, "%s/mac-local", folder); mkdirs(save);
+    snprintf(a, sizeof a, "%s/a", save);
+    snprintf(dir, sizeof dir, "%s/mac-cloud/%s", folder, title); mkdirs(dir);
+    snprintf(cf, sizeof cf, "%s/save.dmsync", dir);
+    snprintf(hidden, sizeof hidden, "%s/hidden", dir);
+    setenv("DM_SAVE_SYNC", dir, 1); setenv("DM_SAVE_SYNC_CHOICE", "ask", 1);
+    for (int mode = 0; mode < 4; mode++) {
+        ss_meta base, theirs;
+        put(a, "shared base");
+        if (ss_pack(save, title, cf, &base)) abort();
+        write_base(save, base.hash);
+        put(a, "local progress");
+        CHECK(!save_sync_report(save, title, dir, 1000, report, sizeof report) && strstr(report, "conflict=0"), "the front-end check does not request a choice");
+        int state = save_sync_prepare_exit(folder);
+        if (state < 0) abort();
+        if (!mode && rename(cf, hidden)) abort();
+        pid_t pid = fork();
+        if (pid < 0) abort();
+        if (!pid) _exit(mode == 1 ? 76 : save_sync_mount(save, title));
+        int st;
+        if (waitpid(pid, &st, 0) != pid) abort();
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == (mode == 1 ? 76 : 0), "the synthetic host mounted or crashed before mounting");
+        if (!mode && rename(hidden, cf)) abort();
+        if (mode == 3) {
+            // Use a separate launcher process: a timed-out post-exit worker dies with the launcher.
+            pid = fork();
+            if (pid < 0) abort();
+            if (!pid) {
+                slow_store = 1;
+                uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+                int confirmed = save_sync_after_host(save, title, state, 100);
+                _exit(confirmed || clock_gettime_nsec_np(CLOCK_MONOTONIC) - start > 350 * 1000 * 1000 ? 4 : 0);
+            }
+            if (waitpid(pid, &st, 0) != pid) abort();
+            CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0, "a slow cloud store does not hold the launcher or announce publication");
+        } else save_sync_after_host(save, title, state, SS_EXIT_MS);
+        close(state);
+        CHECK(!ss_read(cf, NULL, &theirs) && (!!strcmp(base.hash, theirs.hash) == (mode == 2)),
+              "only an authorized mount permits the normal post-exit send");
+        CHECK(is(a, "local progress"), "the local progress is preserved");
+    }
+    unsetenv("DM_SAVE_SYNC"); unsetenv("DM_SAVE_SYNC_CHOICE"); unsetenv(SS_EXIT_FD);
 }
 
 int main(void) {
@@ -370,6 +523,9 @@ int main(void) {
     run_case(save, "success", 0, 0, 0, 0, 0);
     snprintf(path, sizeof path, "%s.sync", save); unlink(path);
     create_only_cases(folder);
+    replacement_race(folder);
+    failed_cloud_backup(folder);
+    mac_exit_cases(folder);
     {
         char root[PATH_MAX], both[PATH_MAX], one[PATH_MAX]; const char *name;
         struct fault none = {0};

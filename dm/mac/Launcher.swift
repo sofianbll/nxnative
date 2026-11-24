@@ -22,18 +22,24 @@ private func save_sync_report(_ save: UnsafePointer<CChar>, _ title: UnsafePoint
 /// It runs on Play, with the window hidden and when the caller skips settings.
 enum SaveCheck {
     enum Outcome { case play(String?), retry, cancel }
+    final class Box: @unchecked Sendable { let lock = NSLock(); var report: SaveSyncReport?; var waiting = false }
 
-    /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread when presenting UI. nil: comparison failed.
-    static func report() -> SaveSyncReport? {
+    static var hasDecision: Bool {
+        guard let value = getenv("DM_SAVE_SYNC_CHOICE").map({ String(cString: $0) }) else { return false }
+        return !value.isEmpty && value != "ask"
+    }
+
+    /// The download wait is bounded; local I/O can also take time. Call off the main thread. nil: comparison failed.
+    static func report(waitMs: Int32 = SaveSyncReport.waitMs) -> SaveSyncReport? {
         // getenv, not ProcessInfo.environment: launcher.c sets DM_SAVE and applies the env files in this process before the window
-        guard let save = getenv("DM_SAVE") else { fputs("launcher: save sync: no DM_SAVE\n", stderr); return nil }
+        guard let save = getenv("DM_SAVE").map({ String(cString: $0) }) else { fputs("launcher: save sync: no DM_SAVE\n", stderr); return nil }
         guard let id = info("DMTitleID"), !id.isEmpty else { fputs("launcher: save sync: no DMTitleID\n", stderr); return nil }
         // the folder as launcher.c will pass it (cloud_saves_folder): DM_SAVE_SYNC from the launch environment or an env file, else the window's choice; "0" = off
         let folder = getenv("DM_SAVE_SYNC").map { String(cString: $0) } ?? (UserDefaults.standard.string(forKey: "cloudSaves.folder") ?? "")
         var buf = [CChar](repeating: 0, count: 1024)
-        let r = (folder.isEmpty ? "0" : folder).withCString { save_sync_report(save, id, $0, SaveSyncReport.waitMs, &buf, buf.count) }
+        let r = (folder.isEmpty ? "0" : folder).withCString { save_sync_report(save, id, $0, waitMs, &buf, buf.count) }
         let line = String(cString: buf)
-        guard r == 0 else { fputs("launcher: save sync: no report on \(String(cString: save))\n", stderr); return nil }
+        guard r == 0 else { fputs("launcher: save sync: no report on \(save)\n", stderr); return nil }
         fputs("launcher: save sync: \(line)\n", stderr)
         return SaveSyncReport(line: line)
     }
@@ -99,7 +105,7 @@ enum SaveCheck {
 
     /// With the window off: the check and its question before the game, the app in front only while it asks. false: the player quit
     static func withoutWindow() -> Bool {
-        final class Box: @unchecked Sendable { let lock = NSLock(); var report: SaveSyncReport?; var waiting = false }
+        if hasDecision { return true }
         let app = NSApplication.shared
         defer { app.setActivationPolicy(.prohibited) }
         while true {
@@ -139,7 +145,16 @@ enum SaveCheck {
 // Skipping the settings window explicitly must not imply consent to a cloud conflict.
 @_cdecl("dm_mac_save_check_without_question")
 public func dmMacSaveCheckWithoutQuestion() {
-    guard let r = SaveCheck.report(), r.sameTitle, case .play(let choice) = SaveSyncReport.step(r) else {
+    if SaveCheck.hasDecision { return }
+    let ms: Int32 = 2000
+    let box = SaveCheck.Box(), ready = DispatchSemaphore(value: 0)
+    let deadline = DispatchTime.now() + .milliseconds(Int(ms))
+    DispatchQueue.global(qos: .userInitiated).async {
+        let r = SaveCheck.report(waitMs: ms)
+        box.lock.lock(); box.report = r; box.lock.unlock()
+        ready.signal()
+    }
+    guard ready.wait(timeout: deadline) == .success, let r = box.report, r.sameTitle, case .play(let choice) = SaveSyncReport.step(r) else {
         SaveCheck.apply("offline"); return
     }
     SaveCheck.apply(choice)
@@ -216,6 +231,7 @@ struct LauncherView: View {
 
     /// Play, once the cloud's save is compared with this Mac's: a save that changed on both sides is the player's pick, not the newer file's (SaveCheck)
     private func start() {
+        if SaveCheck.hasDecision { done(true); return }
         check += 1; checking = true
         let mine = check
         DispatchQueue.global(qos: .userInitiated).async {
@@ -470,14 +486,14 @@ public func dmMacMicrophoneConsent() -> Int32 {
     return 0
 }
 
-// 1: Play (the window's settings are in the environment), 0: the player quit, 2: no window (no launcher.json, or "Show this window at launch" off): launcher.c applies the saved choices
+// 1: Play, 0: Quit, 2: no window and no save check, 3: window hidden and save choice already handled. launcher.c applies saved settings on 2 and 3.
 @_cdecl("dm_mac_launcher")
 public func dmMacLauncher() -> Int32 {
     guard let url = Bundle.main.resourceURL?.appendingPathComponent("dm/launcher.json"), let data = try? Data(contentsOf: url) else { return 2 }
     guard let file = try? JSONDecoder().decode(SettingsFile.self, from: data), !file.settings.isEmpty else { fputs("[RED] launcher: dm/launcher.json cannot be read; starting the game\n", stderr); return 2 }
     if (UserDefaults.standard.object(forKey: "window.show") as? Bool) == false && !NSEvent.modifierFlags.contains(.option) {
         fputs("launcher: settings window off (hold Option at launch to show it)\n", stderr)
-        return SaveCheck.withoutWindow() ? 2 : 0
+        return SaveCheck.withoutWindow() ? 3 : 0
     }
     let model = LauncherModel(file.settings)
     let app = NSApplication.shared, launcher = Launcher(model)

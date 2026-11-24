@@ -743,6 +743,64 @@ class Sign(unittest.TestCase):
         self.assertEqual(calls, ['dmhost', 'Game.app'])
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'needs AppKit and Swift')
+class CloudLauncher(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = cls.enterClassContext(tempfile.TemporaryDirectory(dir=TEST_ROOT))
+        tmp = Path(tmp)
+        app = tmp / 'CloudProbe.app/Contents'
+        (app / 'MacOS').mkdir(parents=True)
+        plist = dict(CFBundleExecutable='check', CFBundleIdentifier='org.nxnative.cloud-probe', DMTitleID=TID)
+        (app / 'Info.plist').write_bytes(plistlib.dumps(plist))
+        src = tmp / 'check.swift'
+        src.write_text('''
+import Foundation
+@main struct Probe {
+    static func main() {
+        if getenv("DELAY_REPORT") != nil { dmMacSaveCheckWithoutQuestion() }
+        else if !SaveCheck.withoutWindow() { exit(2) }
+        print(getenv("DM_SAVE_SYNC_CHOICE").map { String(cString: $0) } ?? "-")
+    }
+}
+''')
+        hook = tmp / 'report.c'
+        hook.write_text('''
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+int save_sync_report(const char *save, const char *title, const char *folder, int ms, char *out, size_t n) {
+    fputs("report called\\n", stderr);
+    if (getenv("DELAY_REPORT")) sleep(4);
+    snprintf(out, n, "sync=1 cloud=0 conflict=0");
+    return 0;
+}
+''')
+        cls.exe = app / 'MacOS/check'
+        cls.home = tmp / 'home'
+        cls.home.mkdir()
+        obj = tmp / 'report.o'
+        subprocess.run(['xcrun', 'clang', '-c', hook, '-o', obj], check=True)
+        subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(tmp / 'cache'),
+                        '-o', cls.exe, src, *pack_app.swift_sources(), obj], check=True)
+
+    def run_probe(self, **env):
+        e = dict(os.environ, HOME=str(self.home), CFFIXED_USER_HOME=str(self.home), DM_SAVE=str(self.home / 'save'), DM_SAVE_SYNC='/unused/synthetic', **env)
+        return subprocess.run([self.exe], env=e, text=True, capture_output=True, timeout=15, check=True)
+
+    def test_hidden_window_preserves_explicit_offline_without_a_report(self):
+        proc = self.run_probe(DM_SAVE_SYNC_CHOICE='offline')
+        self.assertEqual(proc.stdout.strip(), 'offline', proc.stderr)
+        self.assertNotIn('report called', proc.stderr)
+
+    def test_silent_cloud_check_does_not_wait_for_a_stalled_report(self):
+        start = time.monotonic()
+        proc = self.run_probe(DELAY_REPORT='1')
+        self.assertLess(time.monotonic() - start, 3.5, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), 'offline', proc.stderr)
+        self.assertEqual(proc.stderr.count('report called'), 1)
+
+
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('codesign'), 'needs macOS (clang, codesign, sips, iconutil)')
 class App(unittest.TestCase):
     @classmethod
@@ -1047,7 +1105,7 @@ class App(unittest.TestCase):
                         self.assertEqual(p.returncode, 7)
                         self.assertEqual(self.host_run().get('DM_SAVE_SYNC_CHOICE'), 'offline' if known else 'ask')
                         published = cloud / TID / 'save.dmsync'
-                        self.assertEqual(published.exists(), not known)
+                        self.assertFalse(published.exists())   # the stand-in never mounted or authorized a post-exit send
                         published.unlink(missing_ok=True)
             base.write_text(f"base\t{'a' * 32}\n")
             p = self.launch(DM_SAVE=str(save), DM_SAVE_SYNC=str(cloud), DM_SAVE_SYNC_CHOICE='ask')

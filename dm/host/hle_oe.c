@@ -3,6 +3,7 @@
 // Environment switches: DM_OPMODE=0 handheld / 1 console (default: the profile's op_mode, console unless set; console corresponds to the console-mode render profile); DM_LANG=language code (default: first supported language in control.nacp, else en-US; the apps set it from Info.plist DMLanguage).
 #include "hle.h"
 #include "front.h"
+#include "save_sync.h"
 
 // The operation mode is runtime state (the front end can change it: iOS overheat downgrade switches to handheld): the single source is here, taken once from DM_OPMODE at startup, the environment variable is not read again afterwards
 #include <stdatomic.h>
@@ -270,6 +271,7 @@ static int oe_plan(int index, const void *param, size_t n, int relaunch, prog_pl
 static void prog_exec(void *p) {
     const prog_plan *P = p;
     if (P->cwd && chdir(P->cwd)) LOG("[RED] oe: cannot enter %s", P->cwd);
+    save_sync_forget_exit();
     execve(P->exe, P->argv, P->env);
     LOG("[RED] oe: cannot start %s (errno %d)", P->exe, errno);
 }
