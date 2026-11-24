@@ -264,7 +264,7 @@ ss_way ss_decide(const char *local, const char *base, const char *remote, int64_
     if (!*remote && !*base) return SS_PUSH;                     // nothing in the cloud, and this device never synced
     if (!*remote) {                                             // nothing in the cloud, though this device synced a save there: removed, or not listed yet
         *both = 1;                                              // (iCloud on a folder picked again, after a reinstall): what is there is not known, so it is not taken as none
-        return ask ? SS_ASK : SS_PUSH;
+        return SS_ASK;                                          // only an explicit create-only choice permits sending
     }
     if (!strcmp(local, remote)) return SS_KEEP;                 // already the same
     if (!*local) return SS_PULL;                                // nothing here
@@ -287,11 +287,13 @@ static choice_kind read_choice(char *hash) {
     if (!strcmp(v, "ask")) return CH_ASK;
     if (!strcmp(v, "offline")) return CH_OFFLINE;
     choice_kind k = !strncmp(v, "cloud:", 6) ? CH_CLOUD : !strncmp(v, "local:", 6) ? CH_LOCAL : CH_NONE;
-    const char *h = v + 6;
-    if (k == CH_LOCAL && !strcmp(h, "none")) return k;
-    if (k != CH_NONE && strlen(h) == SS_HASH && strspn(h, "0123456789abcdef") == SS_HASH) { memcpy(hash, h, SS_HASH + 1); return k; }
-    SRED("DM_SAVE_SYNC_CHOICE=%s is not a choice (ask, cloud:<hash>, local:<hash>, local:none, offline): ignored, the newer save wins", v);
-    return CH_NONE;
+    if (k != CH_NONE) {
+        const char *h = v + 6;
+        if (k == CH_LOCAL && !strcmp(h, "none")) return k;
+        if (strlen(h) == SS_HASH && strspn(h, "0123456789abcdef") == SS_HASH) { memcpy(hash, h, SS_HASH + 1); return k; }
+    }
+    SRED("DM_SAVE_SYNC_CHOICE=%s is not a choice (ask, cloud:<hash>, local:<hash>, local:none, offline): sync is off this session", v);
+    return CH_OFFLINE;
 }
 
 // ---------- the sync state, backups, the cloud's file ----------
@@ -685,23 +687,20 @@ static int mount_once(const char *save, const char *title) {
         } else if (damaged && *base) {
             // The cloud's file is damaged: forget the old base so the sender replaces it even if this device's save has not changed since the last sync; a valid cloud save that appears meanwhile is not replaced
             write_base(save, "");
-        } else if ((!got || !other.files) && !damaged && *base) {
-            // The cloud showed no save where this device had synced one (ss_decide): no front end asks, so the
-            // sync before is forgotten and the sender may send over none; a cloud save that turns up meanwhile is then one it did not compare, and is not replaced
-            SRED("the cloud has no save for this game, though this device synced one there; with no front end to ask, this device's is sent");
-            write_base(save, "");
         }
         when(mine.saved, t, sizeof t); when(other.saved, t2, sizeof t2);
         SLOG("this device's save (saved %s) %s: it goes to the cloud", t,
              damaged ? "replaces the cloud's damaged save"
-             : (!got || !other.files) && *base ? "replaces a cloud save that is gone"
              : !got || !other.files ? "is not in the cloud yet" : choice == CH_LOCAL ? "is the player's choice" : both ? "is the newer of two that both changed" : "changed since the last sync");
         if (*kept) SLOG("the cloud's save it replaces (from %s, saved %s) is kept in %s", other.device, t2, kept);
         g_want = 1;
         break;
     case SS_ASK:
         when(other.saved, t, sizeof t); when(mine.saved, t2, sizeof t2);
-        if (!got || !other.files) { SLOG("the cloud has no save for this game, though this device synced one there (removed, or not listed yet): playing on with this device's (saved %s), not sent until the player chooses at the next start", t2); failed = 1; break; }
+        if (!got || !other.files) {
+            SLOG("the cloud has no save for this game, though this device synced one there (removed, or not listed yet): playing locally until the player chooses at the next start");
+            rm_tree(tmp); return 0;
+        }
         SLOG("both changed: the cloud's save (from %s, saved %s) and this device's (saved %s); playing on with this device's, and neither replaces the other until the player chooses at the next start", other.device, t, t2);
         failed = 1;
         break;

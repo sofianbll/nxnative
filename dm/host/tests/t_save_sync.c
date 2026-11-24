@@ -22,7 +22,7 @@
 //   (14) no front end asks: both changed, the newer one wins at the start (the cloud's: it comes in, this one is kept); the cloud not read at the start and this
 //        device's save newer: not sent that session, the next start sends it and keeps the cloud's in the backups ("cloud")
 //   (17) the cloud shows no save though this device synced one there (removed, wrong folder, or iCloud has not listed it yet): with a front end that asks,
-//        the report says conflict=1 cloud=0, the start sends nothing, nor does the launcher after the host; the player's local:none sends; no front end sends, as before
+//        the report says conflict=1 cloud=0, the start sends nothing, nor does the launcher after the host; the player's local:none sends; no front end plays locally
 #include "../hle_fs.c"
 #include <ctype.h>
 #include <sys/wait.h>
@@ -178,7 +178,7 @@ int main(void) {
     CHECK(ss_decide("B", "B", "", 0, 0, 1, &both) == SS_ASK && both, "a front end asks: no save in the cloud though this device synced one: ask, not send");
     CHECK(ss_decide("L", "B", "", 0, 0, 1, &both) == SS_ASK && both, "a front end asks: the same with this device's save changed");
     CHECK(ss_decide("L", "", "", 0, 0, 1, &both) == SS_PUSH && !both, "a front end asks: nothing in the cloud and never synced: send");
-    CHECK(ss_decide("B", "B", "", 0, 0, 0, &both) == SS_PUSH && both, "no front end: no save in the cloud though this device synced one: send, as before");
+    CHECK(ss_decide("B", "B", "", 0, 0, 0, &both) == SS_ASK && both, "no front end: only an explicit local:none can send over a missing base");
 
     char A[1200], B[1200], cloud[1200], cf[1400], id[24], back[1400];
     snprintf(A, sizeof A, "%s/mac/save", root); snprintf(B, sizeof B, "%s/iphone/save", root); snprintf(cloud, sizeof cloud, "%s/iCloud Drive/nxnative Saves", root);
@@ -462,7 +462,8 @@ int main(void) {
         put(p, "w3");
         CHECK(run(W, cloud6, NULL, NULL, "local:none", NULL, READABLE) == 0 && cloud_has(cf6, root, "game.dat", "w3"), "the player's local:none: this device's save is sent");
         unlink(hid); unlink(cf6); put(p, "w4");   // the cloud's file removed for good, and this device saves on
-        CHECK(session(W, cloud6, NULL, NULL) == 0 && cloud_has(cf6, root, "game.dat", "w4"), "no front end asks: sent, as before");
+        CHECK(session(W, cloud6, "game.dat", "w5") == 0 && same(p, "w5") && !exists(cf6),
+              "no front end and a known base missing: the game can Commit, but the cloud stays untouched");
     }
     printf("== save sync: %d checks, %d failed ==\n", checks, fails);
     if (!fails) { char c[1200]; snprintf(c, sizeof c, "rm -rf '%s'", root); system(c); }

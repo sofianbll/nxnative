@@ -19,11 +19,11 @@ private func save_sync_report(_ save: UnsafePointer<CChar>, _ title: UnsafePoint
                               _ out: UnsafeMutablePointer<CChar>, _ n: Int) -> Int32
 
 /// Cloud saves before Play: this Mac's save against the cloud's (SaveSyncReport, shared with the iPhone launcher), and the question it needs, as alerts.
-/// It runs with the window's Play and, with the window off, before dmMacLauncher returns; DM_LAUNCHER=0 asks nothing (the host takes the newer save).
+/// It runs on Play, with the window hidden and when the caller skips settings.
 enum SaveCheck {
     enum Outcome { case play(String?), retry, cancel }
 
-    /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread. nil: no report (sync is then left to the host as before)
+    /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread when presenting UI. nil: comparison failed.
     static func report() -> SaveSyncReport? {
         // getenv, not ProcessInfo.environment: launcher.c sets DM_SAVE and applies the env files in this process before the window
         guard let save = getenv("DM_SAVE") else { fputs("launcher: save sync: no DM_SAVE\n", stderr); return nil }
@@ -40,10 +40,10 @@ enum SaveCheck {
 
     /// The question the report needs, as a modal alert; `cancel` names the way back ("Cancel" to the window, "Quit" without one)
     static func ask(_ r: SaveSyncReport?, cancel: String) -> Outcome {
+        guard let r else { return .play("offline") }
         switch SaveSyncReport.step(r) {
         case .play(let choice): return .play(choice)
         case .choose:
-            guard let r else { return .play(nil) }
             let a = NSAlert()
             a.messageText = SaveSyncReport.chooseTitle
             a.informativeText = r.chooseMessage(here: "Mac")
@@ -59,7 +59,6 @@ enum SaveCheck {
             default: return .cancel
             }
         case .missing:
-            guard let r else { return .play(nil) }
             let a = NSAlert()
             a.messageText = SaveSyncReport.missingTitle
             a.informativeText = r.missingMessage(here: "Mac")
@@ -79,7 +78,7 @@ enum SaveCheck {
         case .unreadable:
             let a = NSAlert()
             a.messageText = SaveSyncReport.unreadableTitle
-            a.informativeText = r?.unreadableMessage(here: "Mac") ?? ""
+            a.informativeText = r.unreadableMessage(here: "Mac")
             a.addButton(withTitle: "Play This Mac's Save")
             a.addButton(withTitle: "Try Again")
             a.addButton(withTitle: cancel)
@@ -126,7 +125,7 @@ enum SaveCheck {
                 sem.wait()   // aborted: the report is in
             }
             box.lock.lock(); let r = box.report; box.lock.unlock()
-            if case .play(let choice) = SaveSyncReport.step(r) { apply(choice); return true }
+            if let r, case .play(let choice) = SaveSyncReport.step(r) { apply(choice); return true }
             app.setActivationPolicy(.regular); app.activate(ignoringOtherApps: true)
             switch ask(r, cancel: "Quit") {
             case .play(let choice): apply(choice); return true
@@ -135,6 +134,15 @@ enum SaveCheck {
             }
         }
     }
+}
+
+// Skipping the settings window explicitly must not imply consent to a cloud conflict.
+@_cdecl("dm_mac_save_check_without_question")
+public func dmMacSaveCheckWithoutQuestion() {
+    guard let r = SaveCheck.report(), r.sameTitle, case .play(let choice) = SaveSyncReport.step(r) else {
+        SaveCheck.apply("offline"); return
+    }
+    SaveCheck.apply(choice)
 }
 
 struct LauncherView: View {

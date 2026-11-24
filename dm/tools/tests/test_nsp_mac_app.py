@@ -1031,6 +1031,25 @@ class App(unittest.TestCase):
         p.send_signal(signal.SIGTERM); p.communicate(timeout=30)
         self.assertEqual(p.returncode, 3)
 
+    def test_cloud_choice_without_a_settings_window(self):
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as scratch:
+            root = Path(scratch); save = root / 'save'; save.mkdir()
+            (save / 'game.dat').write_text('local progress')
+            cloud = root / 'cloud'; cloud.mkdir()
+            base = save.with_suffix('.sync')
+            for args, launcher in (((), '0'), (('--no-launcher',), '1'), ((), '1')):
+                for known in (True, False):
+                    with self.subTest(args=args, launcher=launcher, known=known):
+                        if known: base.write_text(f"base\t{'a' * 32}\n")
+                        else: base.unlink(missing_ok=True)
+                        p = self.launch(args=args, DM_LAUNCHER=launcher, DM_SAVE=str(save), DM_SAVE_SYNC=str(cloud))
+                        p.communicate(timeout=30)
+                        self.assertEqual(p.returncode, 7)
+                        self.assertEqual(self.host_run().get('DM_SAVE_SYNC_CHOICE'), 'offline' if known else 'ask')
+                        published = cloud / TID / 'save.dmsync'
+                        self.assertEqual(published.exists(), not known)
+                        published.unlink(missing_ok=True)
+
     def test_missing_data(self):
         broken = self.tmp / 'Broken.app'; shutil.rmtree(broken, ignore_errors=True)
         subprocess.run(['/bin/cp', '-R', self.app, broken], check=True)
