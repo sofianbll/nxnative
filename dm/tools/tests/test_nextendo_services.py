@@ -1,5 +1,6 @@
 """Public Nextendo service profiles (dm/tools/nextendo_services.py), after NX-Port-Studio's test (MIT); no account state, no network."""
 import base64
+from email.message import Message
 import hashlib
 import importlib.util
 import io
@@ -8,6 +9,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 REPO = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location('nextendo_services', REPO / 'dm/tools/nextendo_services.py')
@@ -19,6 +21,34 @@ VP = 'v3-lp1.vp.n.srv.nintendo.net'
 
 
 class NextendoServicesTests(unittest.TestCase):
+    def test_provider_ca_cold_cache_and_no_redirect(self):
+        value = n.contract(REPO)['provider']
+        self.assertEqual(value['caSHA256'], 'a654c0eff8aa20a72280ea0ef2b5c2a17392922dd78ffbb113862e1ad2c66d49')
+        url = ('https://git.nextendo.network/api/v1/repos/NextendoNetwork/Prelude-Nextendo/raw/'
+               'romfs/sd/rootCA.pem?ref=ba4af9fa8f0558b45bad047bedd07ff879c6ce4e')
+        der = b'synthetic public CA bytes'
+        pem = b'-----BEGIN CERTIFICATE-----\n' + base64.b64encode(der) + b'\n-----END CERTIFICATE-----\n'
+        with tempfile.TemporaryDirectory() as folder, patch.object(n.Path, 'home', return_value=Path(folder)):
+            with patch.object(n.urllib.request.OpenerDirector, 'open', side_effect=lambda request, **kw: io.BytesIO(pem)) as opened:
+                with self.assertRaisesRegex(ValueError, 'integrity'):
+                    n.public_ca(value, 'provider-ca.der')
+                for call in opened.call_args_list:
+                    self.assertEqual(call.args[0].full_url, url)
+                    self.assertEqual(call.kwargs['timeout'], 15)
+            headers = Message()
+            headers['Location'] = 'https://outside.invalid/other.pem'
+            with HTTPError(url, 302, 'Found', headers, io.BytesIO()) as redirect:
+                with (patch.object(n.urllib.request.HTTPSHandler, 'https_open', return_value=redirect) as opened,
+                      self.assertRaises(HTTPError) as failure):
+                    n.public_ca(value, 'provider-ca.der')
+                self.assertEqual(failure.exception.code, 302)
+                self.assertEqual(opened.call_count, 1)
+            value['caSHA256'] = hashlib.sha256(der).hexdigest()
+            with patch.object(n.urllib.request.OpenerDirector, 'open', return_value=io.BytesIO(pem)) as opened:
+                self.assertEqual(n.public_ca(value, 'provider-ca.der'), der)
+                self.assertEqual(n.public_ca(value, 'provider-ca.der'), der)
+                self.assertEqual(opened.call_count, 1)
+
     def test_za_only_trusts_its_dedicated_ca_for_its_exact_npln_host(self):
         value = n.contract(REPO); ca = b'synthetic provider'; dedicated = b'synthetic dedicated CA'
         value['provider']['caSHA256'] = hashlib.sha256(ca).hexdigest()
@@ -35,7 +65,7 @@ class NextendoServicesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch.object(n.Path, 'home', return_value=Path(folder)), patch.object(n, 'contract', return_value=value):
             root = Path(folder)
             data_by_url = {authority['caURL']: dedicated, npln['caURL']: g3}
-            with patch.object(n.urllib.request, 'urlopen', side_effect=lambda request, **_: io.BytesIO(pem(data_by_url[request.full_url]))) as fetch:
+            with patch.object(n.urllib.request.OpenerDirector, 'open', side_effect=lambda request, **_: io.BytesIO(pem(data_by_url[request.full_url]))) as fetch:
                 other = n.prepare(REPO, mk8, root / 'mk8', ca=ca)
                 self.assertFalse((other / filename).exists())
                 self.assertFalse((other / (g3_digest + '.der')).exists())
@@ -54,10 +84,10 @@ class NextendoServicesTests(unittest.TestCase):
             self.assertEqual((out / filename).read_bytes(), dedicated)
             cached = root / 'Library/Application Support/nxnative/nextendo' / ('public-' + filename)
             self.assertEqual(cached.stat().st_mode & 0o777, 0o600)
-            with patch.object(n.urllib.request, 'urlopen', side_effect=AssertionError('unexpected download')):
+            with patch.object(n.urllib.request.OpenerDirector, 'open', side_effect=AssertionError('unexpected download')):
                 n.prepare(REPO, ZA, root / 'cached', ca=ca)
             authority['caSHA256'] = '0' * 64
-            with patch.object(n.urllib.request, 'urlopen', return_value=io.BytesIO(pem(dedicated))), self.assertRaisesRegex(ValueError, 'integrity'):
+            with patch.object(n.urllib.request.OpenerDirector, 'open', return_value=io.BytesIO(pem(dedicated))), self.assertRaisesRegex(ValueError, 'integrity'):
                 n.prepare(REPO, ZA, root / 'bad', ca=ca)
             self.assertFalse((root / 'bad').exists())
 

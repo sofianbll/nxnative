@@ -516,7 +516,7 @@ static uint32_t handshake_trace(DmTlsConnection *c, uint32_t result, OSStatus st
     }
     return result;
 }
-static BOOL verify_peer(DmTlsConnection *c) {
+static BOOL verify_peer(DmTlsConnection *c, unsigned *detail) {
     BOOL scoped_only = c.policyAnchor && dm_nextendo_x509_available();
     const char *anchors_used = c.policyPinned ? "pinned-leaf" : scoped_only ? "scoped-ca" : c.policyAnchor ? "system+guest+scoped-ca" : "system+guest";
     SecTrustRef trust = NULL; OSStatus copied = SSLCopyPeerTrust(c->tls, &trust);
@@ -545,6 +545,7 @@ static BOOL verify_peer(DmTlsConnection *c) {
         CFErrorRef failure = NULL;
         dm_guest_host_wait_begin();
         BOOL valid = !result && SecTrustEvaluateWithError(trust, &failure);
+        if (!valid) *detail = DM_TLS_VERIFY_PLATFORM_TRUST;
         if (valid) {
             CFIndex count = SecTrustGetCertificateCount(trust);
             NSMutableArray<NSData *> *data = [NSMutableArray new];
@@ -558,6 +559,7 @@ static BOOL verify_peer(DmTlsConnection *c) {
             }
             if (valid) valid = dm_nextendo_x509_verify(c.peerName.UTF8String, c.policyAnchor.bytes,
                 c.policyAnchor.length, chain, sizes, (size_t)count);
+            if (!valid) *detail = DM_TLS_VERIFY_STRICT_X509;
         }
         dm_guest_host_wait_end();
         CFIndex code = result ? result : failure ? CFErrorGetCode(failure) : valid ? 0 : errSSLXCertChainInvalid;
@@ -589,7 +591,8 @@ static uint32_t handshake_locked(DmTlsConnection *c) {
         if (atomic_load(&c->closed)) return handshake_trace(c, error(c, DM_SSL_BAD_SOCKET), errSSLClosedAbort);
         c->wanted = POLLIN; OSStatus status = SSLHandshake(c->tls);
         if (status == errSSLServerAuthCompleted || (!status && !c.verified)) {
-            BOOL valid = verify_peer(c); trace(c, DM_TLS_VERIFY, valid ? 0 : DM_SSL_FAIL, status, 0);
+            unsigned detail = 0;
+            BOOL valid = verify_peer(c, &detail); trace(c, DM_TLS_VERIFY, valid ? 0 : DM_SSL_FAIL, status, detail);
             if (!valid) { c.rejected = YES; c.verifyError = DM_SSL_FAIL; SSLSetError(c->tls, errSSLXCertChainInvalid); return handshake_trace(c, error(c, DM_SSL_FAIL), errSSLXCertChainInvalid); }
             c.verified = YES;
             if (status) continue;

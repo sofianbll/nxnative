@@ -222,12 +222,19 @@ class PackReuse(unittest.TestCase):
         for n in ('main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv', 'nextendo.key'): (online / n).write_text(n)
         code = self.tmp / 'patched/codemods'; code.mkdir(); (code / 'main.patched.bin').write_bytes(b'user mod')
         self.args.nextendo_services = str(profile); self.args.nextendo_client_id = 'public.test'
+        (self.tmp / 'profile/mesh_pairs.tsv').unlink()
+        mesh = self.tmp / 'mesh.tsv'; mesh.write_text('mesh and fragment\n')
+        self.args.mesh_pairs = str(mesh)
         self.assert_repacked(); self.assert_reused()
         dm = Path(self.args.out) / 'Contents/Resources/dm'
         self.assertEqual({p.name for p in (dm / 'nextendo-services').iterdir()}, public)
         self.assertEqual({p.name for p in (dm / 'nextendo').iterdir()}, {'main.patched.bin', 'main.fixups.tsv', 'main.gates.tsv'})
         self.assertEqual((dm / 'main.patched.bin').read_bytes(), b'code')
         self.assertEqual((dm / 'codemods/main.patched.bin').read_bytes(), b'user mod')
+        self.assertEqual((dm / 'mesh_pairs.tsv').read_text(), 'mesh and fragment\n')
+        mesh.write_text('mesh and pixel\n')
+        self.assert_repacked()
+        self.assertEqual((dm / 'mesh_pairs.tsv').read_text(), 'mesh and pixel\n')
         (online / 'main.patched.bin').write_text('main.PATCHED.bin')   # same size; only the variant changes
         self.assert_repacked()
         self.assertEqual((dm / 'nextendo/main.patched.bin').read_text(), 'main.PATCHED.bin')
@@ -738,17 +745,21 @@ class Sign(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'darwin', 'needs AppKit and Swift')
 class CloudLauncher(unittest.TestCase):
-    def test_hidden_window_preserves_explicit_offline_without_a_report(self):
-        tmp = Path(self.enterContext(tempfile.TemporaryDirectory(dir=TEST_ROOT)))
+    @classmethod
+    def setUpClass(cls):
+        tmp = cls.enterClassContext(tempfile.TemporaryDirectory(dir=TEST_ROOT))
+        tmp = Path(tmp)
         app = tmp / 'CloudProbe.app/Contents'
         (app / 'MacOS').mkdir(parents=True)
-        (app / 'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleExecutable='check', DMTitleID=TID)))
+        plist = dict(CFBundleExecutable='check', CFBundleIdentifier='org.nxnative.cloud-probe', DMTitleID=TID)
+        (app / 'Info.plist').write_bytes(plistlib.dumps(plist))
         src = tmp / 'check.swift'
         src.write_text('''
 import Foundation
 @main struct Probe {
     static func main() {
-        if !SaveCheck.withoutWindow() { exit(2) }
+        if getenv("DELAY_REPORT") != nil { dmMacSaveCheckWithoutQuestion() }
+        else if !SaveCheck.withoutWindow() { exit(2) }
         print(getenv("DM_SAVE_SYNC_CHOICE").map { String(cString: $0) } ?? "-")
     }
 }
@@ -756,24 +767,38 @@ import Foundation
         hook = tmp / 'report.c'
         hook.write_text('''
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 int save_sync_report(const char *save, const char *title, const char *folder, int ms, char *out, size_t n) {
     fputs("report called\\n", stderr);
+    if (getenv("DELAY_REPORT")) sleep(4);
     snprintf(out, n, "sync=1 cloud=0 conflict=0");
     return 0;
 }
 ''')
-        exe = app / 'MacOS/check'
+        cls.exe = app / 'MacOS/check'
+        cls.home = tmp / 'home'
+        cls.home.mkdir()
         obj = tmp / 'report.o'
         subprocess.run(['xcrun', 'clang', '-c', hook, '-o', obj], check=True)
         subprocess.run(['xcrun', 'swiftc', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(tmp / 'cache'),
-                        '-o', exe, src, *pack_app.swift_sources(), obj], check=True)
-        home = tmp / 'home'
-        home.mkdir()
-        env = {**os.environ, 'HOME': str(home), 'CFFIXED_USER_HOME': str(home), 'DM_SAVE': str(home / 'save'),
-               'DM_SAVE_SYNC': str(tmp / 'synthetic'), 'DM_SAVE_SYNC_CHOICE': 'offline'}
-        proc = subprocess.run([exe], env=env, text=True, capture_output=True, timeout=15, check=True)
+                        '-o', cls.exe, src, *pack_app.swift_sources(), obj], check=True)
+
+    def run_probe(self, **env):
+        e = dict(os.environ, HOME=str(self.home), CFFIXED_USER_HOME=str(self.home), DM_SAVE=str(self.home / 'save'), DM_SAVE_SYNC='/unused/synthetic', **env)
+        return subprocess.run([self.exe], env=e, text=True, capture_output=True, timeout=15, check=True)
+
+    def test_hidden_window_preserves_explicit_offline_without_a_report(self):
+        proc = self.run_probe(DM_SAVE_SYNC_CHOICE='offline')
         self.assertEqual(proc.stdout.strip(), 'offline', proc.stderr)
         self.assertNotIn('report called', proc.stderr)
+
+    def test_silent_cloud_check_does_not_wait_for_a_stalled_report(self):
+        start = time.monotonic()
+        proc = self.run_probe(DELAY_REPORT='1')
+        self.assertLess(time.monotonic() - start, 3.5, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), 'offline', proc.stderr)
+        self.assertEqual(proc.stderr.count('report called'), 1)
 
 
 @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('codesign'), 'needs macOS (clang, codesign, sips, iconutil)')
@@ -1045,6 +1070,8 @@ class App(unittest.TestCase):
                          (str(res / 'romfs'), str(res / 'msl'), str(res / 'dm/shader_map.tsv'), str(res / 'dm/font'), str(res / 'aoc')))
         self.assertEqual(r['DM_PSO_BUNDLE'], str(res / 'pso'))   # the pipeline archive made offline, as the iOS app's main.m sets it
         self.assertEqual((r['DM_SAVE'], r['DM_TEMP'], r['DM_ROOT'], r['cwd']), (str(sup / 'save'), str(sup / 'temp'), str(sup), str(sup)))   # pso_user.tsv goes beside save/
+        self.assertEqual(r['DM_ALBUM_DIR'], str(home / f'Pictures/nxnative/{TID}'))
+        self.assertFalse((home / f'Pictures/nxnative/{TID}').exists())   # created lazily on first SaveScreenshot
         self.assertEqual((r['DM_WINDOW'], r['DM_AUDIO'], r['DM_LANG']), ('1', '1', 'ja'))   # the caller's DM_LANG wins over the packed language
         self.assertEqual((r['DM_BAKED'], r['DM_BOTH']), ('1', 'player'))   # the player's env.txt before the bundle's
         self.assertTrue((sup / 'save').is_dir()); self.assertTrue((sup / 'temp').is_dir())
@@ -1061,6 +1088,31 @@ class App(unittest.TestCase):
         time.sleep(0.2)
         p.send_signal(signal.SIGTERM); p.communicate(timeout=30)
         self.assertEqual(p.returncode, 3)
+
+    def test_cloud_choice_without_a_settings_window(self):
+        with tempfile.TemporaryDirectory(dir=TEST_ROOT) as scratch:
+            root = Path(scratch); save = root / 'save'; save.mkdir()
+            (save / 'game.dat').write_text('local progress')
+            cloud = root / 'cloud'; cloud.mkdir()
+            base = save.with_suffix('.sync')
+            for args, launcher in (((), '0'), (('--no-launcher',), '1'), ((), '1')):
+                for known in (True, False):
+                    with self.subTest(args=args, launcher=launcher, known=known):
+                        if known: base.write_text(f"base\t{'a' * 32}\n")
+                        else: base.unlink(missing_ok=True)
+                        p = self.launch(args=args, DM_LAUNCHER=launcher, DM_SAVE=str(save), DM_SAVE_SYNC=str(cloud))
+                        p.communicate(timeout=30)
+                        self.assertEqual(p.returncode, 7)
+                        self.assertEqual(self.host_run().get('DM_SAVE_SYNC_CHOICE'), 'offline' if known else 'ask')
+                        published = cloud / TID / 'save.dmsync'
+                        self.assertFalse(published.exists())   # the stand-in never mounted or authorized a post-exit send
+                        published.unlink(missing_ok=True)
+            base.write_text(f"base\t{'a' * 32}\n")
+            p = self.launch(DM_SAVE=str(save), DM_SAVE_SYNC=str(cloud), DM_SAVE_SYNC_CHOICE='ask')
+            p.communicate(timeout=30)
+            self.assertEqual(p.returncode, 7)
+            self.assertEqual(self.host_run().get('DM_SAVE_SYNC_CHOICE'), 'offline')   # ask does not grant consent
+            self.assertFalse((cloud / TID / 'save.dmsync').exists())
 
     def test_missing_data(self):
         broken = self.tmp / 'Broken.app'; shutil.rmtree(broken, ignore_errors=True)
@@ -1193,8 +1245,8 @@ class App(unittest.TestCase):
         a = types.SimpleNamespace(**vars(self.args)); a.out = str(self.tmp / 'Full.app')
         msls = sum(p.stat().st_size for pat in pack_app.MSL_FILES for p in Path(a.msl).glob(pat) if p.is_file() and p.name != '_b_build.json')
         pso = sum(p.stat().st_size for pat in pack_app.PSO_FILES for p in Path(a.pso).glob(pat))
-        _, _, _, tables, pairs, fonts, _, _, _ = pack_app.selected_inputs(a)
-        extra = sum(Path(p).stat().st_size for p in (a.host, a.env_file, a.settings, pairs, *tables, *fonts) if p)
+        _, _, _, tables, pairs, mesh_pairs, fonts, _, _, _ = pack_app.selected_inputs(a)
+        extra = sum(Path(p).stat().st_size for p in (a.host, a.env_file, a.settings, pairs, mesh_pairs, *tables, *fonts) if p)
         with mock.patch.object(pack_app, 'can_clone', side_effect=lambda src, dst: src.is_dir() or src.parent == Path(a.patched)), \
              mock.patch.object(pack_app.vol_space, 'free_bytes', return_value=(1 << 30) + msls + pso + extra - 1), contextlib.redirect_stdout(io.StringIO()) as o:
             with self.assertRaisesRegex(SystemExit, 'the app needs'): pack_app.pack(a)
@@ -1396,7 +1448,7 @@ class Script(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in pso.iterdir()), ['applegpu_g14s.mtl4a'])
 
     def test_prebake_shader_inputs_in_folder_and_image(self):
-        # A profile input (dual_want.tsv) can change the functions without changing the chain or shader keys.
+        # A profile input (bf_want.tsv, shader_facts.tsv) can change the functions without changing the chain or shader keys.
         for packed in (False, True):
             with self.subTest(packed=packed):
                 tmp = self.prebake_work(); lib = tmp / 'shader/cache/b-0123456789ab'

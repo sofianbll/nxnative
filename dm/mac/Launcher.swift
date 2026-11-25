@@ -19,36 +19,37 @@ private func save_sync_report(_ save: UnsafePointer<CChar>, _ title: UnsafePoint
                               _ out: UnsafeMutablePointer<CChar>, _ n: Int) -> Int32
 
 /// Cloud saves before Play: this Mac's save against the cloud's (SaveSyncReport, shared with the iPhone launcher), and the question it needs, as alerts.
-/// It runs with the window's Play and, with the window off, before dmMacLauncher returns; DM_LAUNCHER=0 asks nothing (the host takes the newer save).
+/// It runs on Play, with the window hidden and when the caller skips settings.
 enum SaveCheck {
     enum Outcome { case play(String?), retry, cancel }
+    final class Box: @unchecked Sendable { let lock = NSLock(); var report: SaveSyncReport?; var waiting = false }
 
     static var hasDecision: Bool {
         guard let value = getenv("DM_SAVE_SYNC_CHOICE").map({ String(cString: $0) }) else { return false }
         return !value.isEmpty && value != "ask"
     }
 
-    /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread. nil: no report (sync is then left to the host as before)
-    static func report() -> SaveSyncReport? {
+    /// The download wait is bounded; local I/O can also take time. Call off the main thread. nil: comparison failed.
+    static func report(waitMs: Int32 = SaveSyncReport.waitMs) -> SaveSyncReport? {
         // getenv, not ProcessInfo.environment: launcher.c sets DM_SAVE and applies the env files in this process before the window
-        guard let save = getenv("DM_SAVE") else { fputs("launcher: save sync: no DM_SAVE\n", stderr); return nil }
+        guard let save = getenv("DM_SAVE").map({ String(cString: $0) }) else { fputs("launcher: save sync: no DM_SAVE\n", stderr); return nil }
         guard let id = info("DMTitleID"), !id.isEmpty else { fputs("launcher: save sync: no DMTitleID\n", stderr); return nil }
         // the folder as launcher.c will pass it (cloud_saves_folder): DM_SAVE_SYNC from the launch environment or an env file, else the window's choice; "0" = off
         let folder = getenv("DM_SAVE_SYNC").map { String(cString: $0) } ?? (UserDefaults.standard.string(forKey: "cloudSaves.folder") ?? "")
         var buf = [CChar](repeating: 0, count: 1024)
-        let r = (folder.isEmpty ? "0" : folder).withCString { save_sync_report(save, id, $0, SaveSyncReport.waitMs, &buf, buf.count) }
+        let r = (folder.isEmpty ? "0" : folder).withCString { save_sync_report(save, id, $0, waitMs, &buf, buf.count) }
         let line = String(cString: buf)
-        guard r == 0 else { fputs("launcher: save sync: no report on \(String(cString: save))\n", stderr); return nil }
+        guard r == 0 else { fputs("launcher: save sync: no report on \(save)\n", stderr); return nil }
         fputs("launcher: save sync: \(line)\n", stderr)
         return SaveSyncReport(line: line)
     }
 
     /// The question the report needs, as a modal alert; `cancel` names the way back ("Cancel" to the window, "Quit" without one)
     static func ask(_ r: SaveSyncReport?, cancel: String) -> Outcome {
+        guard let r else { return .play("offline") }
         switch SaveSyncReport.step(r) {
         case .play(let choice): return .play(choice)
         case .choose:
-            guard let r else { return .play(nil) }
             let a = NSAlert()
             a.messageText = SaveSyncReport.chooseTitle
             a.informativeText = r.chooseMessage(here: "Mac")
@@ -63,10 +64,27 @@ enum SaveCheck {
             case .alertSecondButtonReturn: return .play(r.cloudChoice)
             default: return .cancel
             }
+        case .missing:
+            let a = NSAlert()
+            a.messageText = SaveSyncReport.missingTitle
+            a.informativeText = r.missingMessage(here: "Mac")
+            a.alertStyle = .warning
+            a.addButton(withTitle: "Try Again")
+            a.addButton(withTitle: "Play Without Sending")
+            a.addButton(withTitle: r.sendLabel(here: "Mac"))
+            a.addButton(withTitle: cancel)
+            a.buttons[2].hasDestructiveAction = true
+            a.buttons[3].keyEquivalent = "\u{1b}"
+            switch a.runModal() {
+            case .alertFirstButtonReturn: return .retry
+            case .alertSecondButtonReturn: return .play("offline")   // this Mac's save, not sent: the next start compares again
+            case .alertThirdButtonReturn: return .play(r.localChoice)   // local:none
+            default: return .cancel
+            }
         case .unreadable:
             let a = NSAlert()
             a.messageText = SaveSyncReport.unreadableTitle
-            a.informativeText = r?.unreadableMessage(here: "Mac") ?? ""
+            a.informativeText = r.unreadableMessage(here: "Mac")
             a.addButton(withTitle: "Play This Mac's Save")
             a.addButton(withTitle: "Try Again")
             a.addButton(withTitle: cancel)
@@ -88,7 +106,6 @@ enum SaveCheck {
     /// With the window off: the check and its question before the game, the app in front only while it asks. false: the player quit
     static func withoutWindow() -> Bool {
         if hasDecision { return true }
-        final class Box: @unchecked Sendable { let lock = NSLock(); var report: SaveSyncReport?; var waiting = false }
         let app = NSApplication.shared
         defer { app.setActivationPolicy(.prohibited) }
         while true {
@@ -114,7 +131,7 @@ enum SaveCheck {
                 sem.wait()   // aborted: the report is in
             }
             box.lock.lock(); let r = box.report; box.lock.unlock()
-            if case .play(let choice) = SaveSyncReport.step(r) { apply(choice); return true }
+            if let r, case .play(let choice) = SaveSyncReport.step(r) { apply(choice); return true }
             app.setActivationPolicy(.regular); app.activate(ignoringOtherApps: true)
             switch ask(r, cancel: "Quit") {
             case .play(let choice): apply(choice); return true
@@ -123,6 +140,24 @@ enum SaveCheck {
             }
         }
     }
+}
+
+// Skipping the settings window explicitly must not imply consent to a cloud conflict.
+@_cdecl("dm_mac_save_check_without_question")
+public func dmMacSaveCheckWithoutQuestion() {
+    if SaveCheck.hasDecision { return }
+    let ms: Int32 = 2000
+    let box = SaveCheck.Box(), ready = DispatchSemaphore(value: 0)
+    let deadline = DispatchTime.now() + .milliseconds(Int(ms))
+    DispatchQueue.global(qos: .userInitiated).async {
+        let r = SaveCheck.report(waitMs: ms)
+        box.lock.lock(); box.report = r; box.lock.unlock()
+        ready.signal()
+    }
+    guard ready.wait(timeout: deadline) == .success, let r = box.report, r.sameTitle, case .play(let choice) = SaveSyncReport.step(r) else {
+        SaveCheck.apply("offline"); return
+    }
+    SaveCheck.apply(choice)
 }
 
 struct LauncherView: View {
@@ -150,7 +185,17 @@ struct LauncherView: View {
                 if m.values["DM_MIC"] == "1" { MicrophoneDevicePicker() }
                 CloudSavesSection()
                 Section {
-                    DisclosureGroup("Advanced settings", isExpanded: $advanced) {}
+                    // a Button, not an empty DisclosureGroup: the sections below live outside it, and in a grouped Form a DisclosureGroup does not toggle on row/label clicks (and failed to open on macOS 27)
+                    Button { advanced.toggle() } label: {
+                        HStack {
+                            Image(systemName: "chevron.right").rotationEffect(.degrees(advanced ? 90 : 0)).foregroundStyle(.secondary).accessibilityHidden(true)
+                            Text("Advanced settings")
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(advanced ? "Expanded" : "Collapsed")
                 }
                 if advanced {
                     settingSections(basic: false)
@@ -262,7 +307,7 @@ private enum MicrophoneInputDevices {
         return ids.compactMap { device in
             guard hasInput(device), let uid = string(device, selector: kAudioDevicePropertyDeviceUID),
                   let name = string(device, selector: kAudioObjectPropertyName), !uid.isEmpty else { return nil }
-            return MicrophoneInputDevice(uid: uid, name: name)
+            return MicrophoneInputDevice(uid: uid, name: dualSenseOverUSB(device) ? "\(name) (USB)" : name)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
@@ -278,6 +323,23 @@ private enum MicrophoneInputDevices {
         guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, data) == noErr else { return false }
         let buffers = UnsafeMutableAudioBufferListPointer(data.assumingMemoryBound(to: AudioBufferList.self))
         return buffers.contains { $0.mNumberChannels > 0 }
+    }
+
+    // A DualSense or DualSense Edge on USB: CoreAudio exposes its USB VID:PID at the end of ModelUID ("<name>:054C:0CE6" / ":0DF2").
+    private static func dualSenseOverUSB(_ device: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                                                 mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr,
+              transport == kAudioDeviceTransportTypeUSB,
+              let model = string(device, selector: kAudioDevicePropertyModelUID) else { return false }
+        let parts = model.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 3,
+              let vid = UInt32(parts[parts.count - 2], radix: 16),
+              let pid = UInt32(parts[parts.count - 1], radix: 16) else { return false }
+        return vid == 0x054C && (pid == 0x0CE6 || pid == 0x0DF2)
     }
 
     private static func string(_ device: AudioDeviceID, selector: AudioObjectPropertySelector) -> String? {
@@ -424,14 +486,14 @@ public func dmMacMicrophoneConsent() -> Int32 {
     return 0
 }
 
-// 1: Play (the window's settings are in the environment), 0: the player quit, 2: no window (no launcher.json, or "Show this window at launch" off): launcher.c applies the saved choices
+// 1: Play, 0: Quit, 2: no window and no save check, 3: window hidden and save choice already handled. launcher.c applies saved settings on 2 and 3.
 @_cdecl("dm_mac_launcher")
 public func dmMacLauncher() -> Int32 {
     guard let url = Bundle.main.resourceURL?.appendingPathComponent("dm/launcher.json"), let data = try? Data(contentsOf: url) else { return 2 }
     guard let file = try? JSONDecoder().decode(SettingsFile.self, from: data), !file.settings.isEmpty else { fputs("[RED] launcher: dm/launcher.json cannot be read; starting the game\n", stderr); return 2 }
     if (UserDefaults.standard.object(forKey: "window.show") as? Bool) == false && !NSEvent.modifierFlags.contains(.option) {
         fputs("launcher: settings window off (hold Option at launch to show it)\n", stderr)
-        return SaveCheck.withoutWindow() ? 2 : 0
+        return SaveCheck.withoutWindow() ? 3 : 0
     }
     let model = LauncherModel(file.settings)
     let app = NSApplication.shared, launcher = Launcher(model)

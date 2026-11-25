@@ -31,7 +31,8 @@
 #include "save_sync.h"
 
 extern char **environ;
-int dm_mac_launcher(void);   // Launcher.swift: 1 = Play (the settings are in the environment), 0 = the player quit, 2 = no window (apply the saved choices here)
+int dm_mac_launcher(void);   // Launcher.swift: 0 = Quit, 1 = Play, 2 = no window or save check, 3 = hidden window with save choice handled
+void dm_mac_save_check_without_question(void);
 int dm_mac_microphone_consent(void);
 static pid_t g_child;
 static char *g_file_keys, *g_launch_keys;   // the variables the env files set, and the settings the launch environment set (DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
@@ -332,10 +333,13 @@ int main(int argc, char **argv) {
     if (!window) fprintf(stderr, "launcher: no settings window (DM_LAUNCHER=0 or --no-launcher)\n");
     int shown = window ? dm_mac_launcher() : 2;
     if (!shown) return 0;   // Quit: no game
-    if (shown == 2) saved_choices();
+    if (shown >= 2) saved_choices();
     cloud_saves_folder();
+    const char *sync = getenv("DM_SAVE_SYNC"), *choice = getenv("DM_SAVE_SYNC_CHOICE");
+    if (shown == 2 && sync && *sync && strcmp(sync, "0") && (!choice || !*choice || !strcmp(choice, "ask"))) dm_mac_save_check_without_question();
     microphone_at_launch();
     setenv("DM_ROOT", sup, 0); setenv("DM_ROMFS", romfs, 0); setenv("DM_TEMP", temp, 0);
+    snprintf(p, sizeof p, "%s/Pictures/nxnative/%s", home, id); setenv("DM_ALBUM_DIR", p, 0);   // local album screenshots (hle_album.c); created lazily on first save
     snprintf(p, sizeof p, "%s/Library/Application Support/nxnative/system", home); setenv("DM_SYSTEM_DIR", p, 0);   // the player's own console files, for every game
     snprintf(p, sizeof p, "%s/msl", res); setenv("DM_MSL_DIR", p, 0);
     snprintf(p, sizeof p, "%s/font", dm); setenv("DM_FONT_DIR", p, 0);

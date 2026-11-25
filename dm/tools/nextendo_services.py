@@ -30,6 +30,11 @@ def contract(repository):
     return value
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def public_ca(authority, filename):
     cache = Path.home() / 'Library/Application Support/nxnative/nextendo' / ('public-' + filename)
     digest = authority['caSHA256']
@@ -39,12 +44,12 @@ def public_ca(authority, filename):
     url = authority['caURL']
     # Nextendo's own Git server, where Prelude-Nextendo moved from GitHub (the old raw.githubusercontent.com address is 404); the SHA-256 below is the trust, not the host
     # The web UI's raw/commit/ links now answer 403 to scripts; its API serves the same file pinned to the same commit (?ref=<sha>)
-    if not url.startswith(('https://git.nextendo.network/NextendoNetwork/Prelude-Nextendo/raw/commit/',
-                           'https://git.nextendo.network/api/v1/repos/NextendoNetwork/Prelude-Nextendo/raw/',
-                           'https://wiki.nextendo.network/media/certs/')):
+    official = (r'https://git\.nextendo\.network/api/v1/repos/NextendoNetwork/Prelude-Nextendo/raw/romfs/sd/rootCA\.pem\?ref=[0-9a-f]{40}'
+                if filename == 'provider-ca.der' else r'https://wiki\.nextendo\.network/media/certs/[a-zA-Z0-9-]+\.pem')
+    if not re.fullmatch(official, url):
         raise ValueError('The Nextendo CA must come from its official source')
     request = urllib.request.Request(url, headers={'User-Agent': 'nxnative'})
-    with urllib.request.urlopen(request, timeout=15) as response: encoded = response.read(65537)
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as response: encoded = response.read(65537)
     if len(encoded) > 65536: raise ValueError('Nextendo CA exceeds its bounds')
     match = re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\r\n]+)\s*-----END CERTIFICATE-----\s*', encoded)
     if not match: raise ValueError('Expected exactly one public Nextendo certificate')

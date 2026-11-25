@@ -12,6 +12,13 @@ This backend is independent of a game library or authorization interface. I extr
 - **Build:** `dm/tools/apple_crypto.py` pins OpenSSL source by SHA-256 and builds static libcrypto for the selected Apple SDK. The DM_OPENSSL_ROOT build variable may point to an already prepared target-compatible prefix. The iOS source/flags generator propagates the static archive to both real and smoke links; a Mac archive is not an iPhone dependency. The [OpenSSL license and provenance](../../dm/third_party/notices/OpenSSL/PROVENANCE.md) must accompany redistributed linked applications. No OpenSSL binary is committed.
 - **Check:** I exercised real loopback TLS through the guest's registered C/C++ gates using ephemeral test certificates: SNI/hostname failures, nonblocking progression, data, polling, certificate buffers, descriptor generation/close ownership, context IDs, ALPN and lifecycle. The private verifier separately rejects malformed DER, wrong purposes/names/anchors, weak/invalid signatures, expired/future leaves and an unpaired/rotated enrolled certificate. No user account or public game server is involved in these fixtures.
 
+### A scoped CA failure does not say which TLS check rejected it
+
+- **Symptom:** `DM_SSL_TRACE=1` reports the same verify failure for a rejected chain and for a chain that passes platform trust but fails strict X.509.
+- **Cause:** the verify trace kept only the combined outcome.
+- **Fix:** append `verify=platform-trust` or `verify=strict-x509` to the existing failure event for this path. Neither label carries peer data or changes the verification result.
+- **Found on:** loopback TLS with an untrusted CA and with a trusted chain for the wrong name.
+
 ### Explicit routing and NSD
 
 - **Symptom:** a service template reaches native DNS unchanged, or an IP handoff loses the logical TLS service identity.
