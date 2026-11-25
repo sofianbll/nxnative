@@ -971,6 +971,7 @@ static void hq_show(void) {
         if (c.extendedGamepad && !pad_gc_unread(c)) pad(c.vendorName,g_merge ? g_merge - 1 : pad_slot_of(&g_slots,(__bridge const void *)c));
     for (hid_pad *p = g_hidpads; p; p = p->next) if (hidpad_player(p) >= 0) pad(@(p->name),hidpad_player(p));
     for (jc1_pad *p = g_jc1_pads; p; p = p->next) if (jc1pad_player(p) >= 0) pad(@(p->name),jc1pad_player(p));
+    for (gip_pad *p = g_gippads; p; p = p->next) pad(@(p->name),g_merge ? g_merge - 1 : pad_slot_of(&g_slots,p));
     for (s2_pad *p = dm_switch2_pads(); p; p = p->next) pad(@(p->name),s2pad_player(p));
     [pads sortUsingComparator:^NSComparisonResult(NSDictionary *a,NSDictionary *b) {
         int x=[a[@"player"] intValue] ?: INT_MAX, y=[b[@"player"] intValue] ?: INT_MAX;
