@@ -53,7 +53,6 @@ int main(int argc, char **argv) { @autoreleasepool {
                 EXPECT_EQ("nvn_mtl shouldMaximizeConcurrentCompilation", want, g_dev.shouldMaximizeConcurrentCompilation);
         }
 #endif
-        dm_gfx_teardown();
     }
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed != 0;
