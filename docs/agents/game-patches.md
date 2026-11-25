@@ -534,7 +534,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **2.0.2 `main`** `b1f12fd9…` ([patches.py:53](../../dm/games/0100F43008C44000/patches.py#L53))
   - frame step `+0x1b296d8`: native clock interval from the host frame step; target 0 preserves the original selector
   - render scale up to 2× (the launcher offers DM_RENDER_SCALE)
-  - host [nvn_mtl.m:3899](../../dm/gfx/nvn/nvn_mtl.m#L3899): build check
+  - host [nvn_mtl.m:3907](../../dm/gfx/nvn/nvn_mtl.m#L3907): build check
 
 ### South Park: The Fractured But Whole
 
