@@ -95,7 +95,7 @@ static void user_nickname(char *nick, int i, int nextendo) {
     const char *name = NULL;
     if (!i) name = getenv("DM_NICK");
     else if (!nextendo) {
-        snprintf(key, sizeof key, "DM_USER_%d_NAME", i + 1);
+        snprintf(key, sizeof key, "DM_USER_%d_NAME", i + 1);   // the row "DM_USER_2_NAME" of docs/env_switches.tsv
         name = getenv(key);
     }
     if (name && nextendo) { strncpy(nick, name, 32); return; }   // legacy selector label
@@ -386,7 +386,7 @@ HLE_FORCE_WAIT("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", "configured 
     const void *bytes = k_profile_jpeg; size_t len = sizeof k_profile_jpeg - 1;
     int slot = dm_uid_user(uid);
     if (slot >= 0 && !dm_net_nextendo_enabled()) {
-        char key[24]; snprintf(key, sizeof key, "DM_USER_%d_IMAGE", slot + 1);
+        char key[24]; snprintf(key, sizeof key, "DM_USER_%d_IMAGE", slot + 1);   // the row "DM_USER_1_IMAGE" of docs/env_switches.tsv
         const char *path = getenv(key);
         if (path) {
             // Cache one snapshot (or rejection) per configured slot for stable size queries and copies.
