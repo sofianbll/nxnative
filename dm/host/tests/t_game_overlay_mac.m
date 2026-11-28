@@ -65,7 +65,7 @@ static void settings(void) {
         if (i==HUD_OFF) { assert([d isEqual:@{@"mode":@"disabled"}] && !hud.elements); continue; }
         assert([[NSSet setWithArray:[d[@"MTL_HUD_ELEMENTS"] componentsSeparatedByString:@","]] isEqual:
                 [NSSet setWithArray:[native[i] componentsSeparatedByString:@","]]]);
-        assert([d[@"mode"] isEqual:i==HUD_OFF ? @"disabled" : @"default"] && [d[@"MTL_HUD_ALIGNMENT"] isEqual:@12]);
+        assert(!d[@"mode"] && [d[@"MTL_HUD_ALIGNMENT"] isEqual:@12]);
         if (i==HUD_FPS) assert([d[@"MTL_HUD_ENCODER_TIMING_ENABLED"] isEqual:@0]);
     }
     // DM_METAL_HUD still enables Metal's HUD at launch; 0 leaves it to the saved choice

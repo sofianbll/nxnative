@@ -162,7 +162,7 @@ static void dependency(int mode) {
         EXPECT("dependent geometry does not join earlier run",1,g_geo_nrun);
         EXPECT("geometry boundary submits early only when enabled",cut_draws()==1&&geo_cut_on(),g_cuts>cuts);
     }
-    mtl_tex_release(&target);mtl_pool_del(cmd);mtl_drain();free(cmd);
+    state_reset();mtl_tex_release(&target);mtl_pool_del(cmd);serial_del(cp.serial);mtl_drain();free(cmd);
 }
 int main(int argc,char **argv){@autoreleasepool{
     if(argc>1&&!strcmp(argv[1],"--access-bench"))return access_benchmark();

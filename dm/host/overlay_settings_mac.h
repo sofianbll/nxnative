@@ -129,7 +129,7 @@ static NSDictionary *ov_hud_config(ov_hud hud) {
 static NSDictionary *ov_hud_properties(ov_hud hud) {
     if (!hud.enabled) return @{@"mode":@"disabled"};
     NSMutableDictionary *d = [ov_hud_config(hud) mutableCopy];
-    d[@"mode"] = @"default";
+    // A forced layer mode defeats Apple's Hide HUD menu; leave it in control when enabled.
     d[@"logging"] = hud.options & 1u ? @"default" : @"disabled";
     if (!hud.elements) d[@"MTL_HUD_ELEMENTS"]=@0;
     return d;

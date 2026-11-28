@@ -150,6 +150,25 @@ int main(int argc, char **argv) { @autoreleasepool {
         mtl_sub_commit(); mtl_drain();
         expect_pixels(&t, mt, 0, x, y, w, h, 0xff00ff00);
         CHECK(!memcmp(io, io + 32, 9*4), "both GPU buffer transfers agree on the guest rectangle");
+        if (want != 1.0f) {
+            tex_t writer = target(76505,192,108,1), alias = target(76506,192,108,1);
+            writer.mem = alias.mem = (uint8_t *)io;
+            writer.off = alias.off = page;   // separate from the original target; the writer and alias share only this test storage
+            alias.d.format = NVN_FORMAT_RGBA8_SRGB;
+            nvn_tex_layout(&alias.d, &alias.L);
+            mtl_tex_init(&writer); mtl_tex_init(&alias);
+            mtl_sub_begin();
+            id<MTLTexture> aliased = tex_mtl(&alias);
+            CHECK(aliased && tex_mtl(&writer) != aliased, "alias and writer are separate Metal textures");
+            cp.tex = &writer; cp.src = (uint64_t)io;
+            copy_b2t(&cp, sizeof cp);
+            const ua_entry *last_writer = nvn_hm_get(&g_ua_wr, &writer.mem);
+            CHECK(last_writer && last_writer->t.serial == writer.serial, "scaled upload is registered as the alias's latest writer");
+            ua_before_read(&alias, aliased);
+            mtl_sub_commit(); mtl_drain();
+            if (aliased) expect_pixels(&alias, aliased, 0, x, y, w, h, 0xff00ff00);
+            mtl_tex_release(&writer); mtl_tex_release(&alias);
+        }
         mtl_pool_del(io); defer_drain(); munmap(io, page);
     }
 

@@ -16,6 +16,7 @@ void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg) { (
 void save_sync_forget_exit(void) {}
 void dm_host_shutdown(const char *why) { (void)why; }
 void dm_hid_opmode_changed(void) {}   // hle_hid.c: the npads follow the mode; not exercised here
+unsigned dm_account_pushed_users(int *active) { (void)active; return 0; }
 #undef pthread_cond_wait
 static _Atomic int waiting, resumed, finish;
 static uint32_t message;

@@ -92,8 +92,9 @@ def min_os(host):   # the host's deployment target (LC_BUILD_VERSION minos): the
     return m.group(1) if m else '14.0'
 
 
-def swift_sources():   # the settings window, with the iOS launcher's model, rows and cloud-save report
-    return [HERE / 'Launcher.swift', HERE.parent / 'ios/Sources/LauncherSettings.swift', HERE.parent / 'ios/Sources/LauncherRow.swift', HERE.parent / 'ios/Sources/SaveSyncReport.swift']
+def swift_sources():   # the settings window, with shared settings and services
+    ios = HERE.parent / 'ios/Sources'
+    return [HERE / 'Launcher.swift', *(ios / name for name in ('LauncherSettings.swift', 'LauncherRow.swift', 'SaveSyncReport.swift', 'PrewarmUpload.swift'))]
 
 
 def build_launcher(out, minos, clang, swiftc, sdk):   # launcher.c's main and the host's cloud-save code (its send after the host exits), linked by swiftc with the settings window (no Swift main: -parse-as-library)
@@ -115,15 +116,6 @@ def make_icns(jpg, out):   # the game's icon (256x256 JPEG) at every size an .ic
         run(['iconutil', '-c', 'icns', s, '-o', out])
 
 
-def settings_rules(listed):   # DMSettings: what the launcher accepts as each setting's saved choice (docs/frontends.md, Saved choices)
-    rules = []
-    for s in listed:
-        if s['kind'] == 'range': rules.append({'env': s['env'], 'min': float(s['min']), 'max': float(s['max'])})
-        elif s['kind'] == 'choice': rules.append({'env': s['env'], 'values': [o[0] for o in s['options']]})
-        elif s['kind'] == 'toggle': rules.append({'env': s['env'], 'values': [s.get('on', '1'), s.get('off', '0')]})
-    return rules
-
-
 def info_plist(a, minos, icon):
     # LSSupportsGameMode off: macOS's Game Mode holds the GPU at its lowest clock while it is busy (docs/reference/frame-rate.md, macOS Game Mode holds the GPU at its lowest clock)
     p = {'CFBundleName': a.name, 'CFBundleDisplayName': a.name, 'CFBundleIdentifier': a.bundle_id or f'org.nxnative.{a.title_id.lower()}',
@@ -132,9 +124,11 @@ def info_plist(a, minos, icon):
          'NSBluetoothAlwaysUsageDescription': 'Connect Switch 2 Joy-Con and Pro Controllers over Bluetooth.',
          'LSApplicationCategoryType': a.category or 'public.app-category.games', 'LSSupportsGameMode': False, 'DMTitleID': a.title_id.upper(), 'DMRomfsMarker': a.marker or '', 'DMLanguage': a.lang or 'en-US', 'DMSaveSyncChoice': 1}
     if icon: p['CFBundleIconFile'] = 'AppIcon'
+    if getattr(a, 'prewarm_upload_url', None) and Path(a.msl).name not in ('vk', 'gl'):
+        p['DMPrewarmUploadURL'] = a.prewarm_upload_url
     if a.settings:
+        p['DMSettings'] = []   # Arcane uses its presence to detect saved choices; the rules live only in launcher.json
         listed = json.loads(Path(a.settings).read_text(encoding='utf-8'))['settings']
-        p['DMSettings'] = settings_rules(listed)
         lang = next((s['default'] for s in listed if s['env'] == 'DM_LANG'), None)
         if lang: p['DMLanguage'] = lang   # the Game language row's default: --lang, or the game's first language when it lacks that one (settings.py), with or without the window
     return p
@@ -350,6 +344,14 @@ def nextendo_inputs(a):
     return variant, [manifest, *services]
 
 
+def supplemental_gl(msl, tables):
+    if not is_chain_library(msl) or not (Path(tables) / 'gl_capture.tsv').is_file(): return []
+    gl = Path(msl).parent / 'gl'
+    files = [gl / 'gl_shaders.metallib', gl / 'gl_shaders.tsv']
+    if not all(p.is_file() for p in files): raise SystemExit(f'no supplemental GL shader library and table at {gl}')
+    return files
+
+
 def selected_inputs(a):
     """Resolve once: these same lists supply both the reuse key and the copies."""
     for name in ('patched', 'romfs', 'msl', 'tables', 'font', 'aoc', 'pso'):
@@ -475,6 +477,8 @@ def pack(a):
         for name in ('out', 'host', 'patched', 'romfs', 'msl', 'tables', 'font', 'aoc', 'pso', 'pso_pairs', 'env_file', 'settings', 'icon', 'html', 'control_nacp', 'game_mods', 'nextendo_services'):
             if getattr(a, name, None): setattr(a, name, str(Path(getattr(a, name)).resolve()))
         mods, msls, pso, tables, pairs, fonts, variant, services, files = selected_inputs(a)
+        gls = supplemental_gl(a.msl, a.tables)
+        files += gls
         runtime_python = getattr(a, 'runtime_python', None)
         runtime = []
         if runtime_python:
@@ -495,7 +499,8 @@ def pack(a):
             n, patched, prom, pmsl, ptab, phtml = row.split('\t')
             pa = argparse.Namespace(**{**vars(a), 'patched': patched, 'romfs': prom, 'msl': pmsl, 'tables': ptab, 'pso': None, 'pso_pairs': None, 'nextendo_services': None, 'aoc': None, 'marker': None})
             pmods, pmsls, _, ptables, _, _, _, _, pfiles = selected_inputs(pa)
-            programs.append((n, Path(prom), Path(pmsl), Path(phtml), pmods, pmsls, ptables)); files += pfiles
+            pgls = supplemental_gl(pmsl, ptab)
+            programs.append((n, Path(prom), Path(pmsl), Path(phtml), pmods, pmsls, ptables, pgls)); files += pfiles + pgls
         clang = Path(run(['xcrun', '--find', 'clang']).strip()).resolve()
         swiftc = Path(run(['xcrun', '--find', 'swiftc']).strip())   # not resolved: the driver is a link to swift-frontend, which acts by its name
         sdk = Path(run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip()).resolve()
@@ -510,7 +515,8 @@ def pack(a):
             rows = inventory(Path(p))
             return [['.', *as_packed([p, *rows[0][1:]], last.get(p), moved)[1:]]] if Path(p).is_file() and len(rows) == 1 else rows
         romfs_rows = tree(a.romfs)
-        inputs = {'options': vars(a), 'files': [as_packed(file_row(p, True), last.get(str(p)), moved) if p in large else file_row(p) for p in files + sources],
+        commit = source_commit()   # The reuse key and Info.plist name the same checkout snapshot.
+        inputs = {'options': vars(a), 'source_commit': commit, 'files': [as_packed(file_row(p, True), last.get(str(p)), moved) if p in large else file_row(p) for p in files + sources],
                   'trees': [(p, romfs_rows if p == a.romfs else inventory(Path(p))) for p in (a.romfs, a.aoc, a.html, a.game_mods, str(Path(a.patched) / 'codemods'), str(Path(a.romfs).parent / PROGRAM_ROMFS), *(str(x[1]) for x in programs), *(str(x[3]) for x in programs)) if p and Path(p).exists()],
                   'runtime_python': inventory(runtime_python) if runtime_python else None,
                   'tools': [[str(c), c.stat().st_mode, c.stat().st_size, c.stat().st_mtime_ns, c.stat().st_ctime_ns, run([c, '--version']).strip()] for c in (clang, swiftc)] + [
@@ -539,7 +545,7 @@ def pack(a):
     sib = romfs.parent / PROGRAM_ROMFS   # the RomFS of the application's other programs, beside this one's where the host mounts them by program index (hle_fs.c; scripts/pack_nup.py)
     code = Path(a.patched) / 'codemods'
     trees = {'romfs': romfs, 'aoc': aoc, 'programs': sib if sib.is_dir() else None, 'code': code if code.is_dir() else None, 'mod_meta': Path(a.game_mods) if a.game_mods else None}
-    lists = {'mods': mods, 'msl': msls, 'pso': pso, 'nextendo': variant}
+    lists = {'mods': mods, 'msl': msls, 'gl': gls, 'pso': pso, 'nextendo': variant}
     clone = {k: bool(d) and can_clone(d, res) for k, d in trees.items()} | {k: bool(ps) and can_clone(ps[0], res) for k, ps in lists.items() if k != 'msl' or not is_chain_library(msl)}
     clone.setdefault('msl', False)   # copy_msl rewrites NVN libraries
     extra = [Path(p) for p in (a.host, a.env_file, a.settings, a.control_nacp, pairs) if p]
@@ -571,22 +577,26 @@ def pack(a):
             link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(os.path.relpath(target, link.parent))
         return place
     image = msls[0] if is_chain_library(msl) and len(msls) == 1 and msls[0].suffix == '.img' else None   # an NVN game's library as one file: the app's is another file, cut from it
-    pmsl_clone = {n: not is_chain_library(pmsl) and can_clone(pmsls[0], res) for n, _, pmsl, _, _, pmsls, _ in programs}
+    pmsl_clone = {n: not is_chain_library(pmsl) and can_clone(pmsls[0], res) for n, _, pmsl, _, _, pmsls, _, _ in programs}
+    pgl_clone = {n: bool(pgls) and can_clone(pgls[0], res) for n, *_, pgls in programs}
     read = {}   # its SHA-256, for the record (as_packed): read on a thread of its own while the app's file is written
     def fill_msl(d):   # the libraries of every program: msl/<library>, msl/p<N>/<library>
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             whole = pool.submit(digest, image) if image else None
             d.mkdir(parents=True); copy_msl(msl, msls, d / msl_dst.name, clone['msl'])
             if whole: read[str(image)] = whole.result()
-        for n, _, pmsl, _, _, pmsls, _ in programs:
+        if gls: copy_msl(gls[0].parent, gls, d / 'gl', clone['gl'])
+        for n, _, pmsl, _, _, pmsls, _, pgls in programs:
             program_dir = d / f'p{n}'
             program_dir.mkdir()
             copy_msl(pmsl, pmsls, program_dir / shader_lib.name_of(pmsl), pmsl_clone[n])
+            if pgls: copy_msl(pgls[0].parent, pgls, program_dir / 'gl', pgl_clone[n])
     lib_code = [digest(Path(shader_lib.__file__)), digest(Path(rfs.__file__))]   # what writes a chain library's one file
-    program_lib_keys = [(n, shader_lib.name_of(pmsl), [took[str(p)] for p in pmsls]) for n, _, pmsl, _, _, pmsls, _ in programs]
+    program_lib_keys = [(n, shader_lib.name_of(pmsl), [took[str(p)] for p in pmsls + pgls]) for n, _, pmsl, _, _, pmsls, _, pgls in programs]
     def shader_bytes():
-        return msl_bytes(msl, msls, clone['msl']) + sum(msl_bytes(pmsl, pmsls, pmsl_clone[n]) for n, _, pmsl, _, _, pmsls, _ in programs)
-    place_msl = plan_data('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_dst.name, [took[str(p)] for p in msls], program_lib_keys], shader_bytes, fill_msl)
+        return (msl_bytes(msl, msls, clone['msl']) + copy_bytes(gls, clone['gl'])
+                + sum(msl_bytes(pmsl, pmsls, pmsl_clone[n]) + copy_bytes(pgls, pgl_clone[n]) for n, _, pmsl, _, _, pmsls, _, pgls in programs))
+    place_msl = plan_data('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_dst.name, [took[str(p)] for p in msls + gls], program_lib_keys], shader_bytes, fill_msl)
     place_aoc = plan_data('AddOnContent', 'aoc', 'add-on content', inventory(aoc), lambda: 0 if clone['aoc'] else tree_bytes(aoc), lambda d: copy([aoc], d, clone['aoc'])) if aoc else None
     place_pso = plan_data('PipelineArchive', 'pso', 'pipeline archive', [took[str(p)] for p in pso], lambda: copy_bytes(pso, clone['pso']),
                           lambda d: (d.mkdir(parents=True), copy(pso, d, clone['pso']))) if pso else None
@@ -595,7 +605,7 @@ def pack(a):
     place_sib = plan_data('GameDataPrograms', PROGRAM_ROMFS, 'other programs\' game files', inventory(sib), lambda: 0 if clone['programs'] else tree_bytes(sib),
                           lambda d: copy([sib], d, clone['programs'])) if trees['programs'] else None
     program_data = {}
-    for n, prom, _, phtml, pmods, _, ptables in programs:
+    for n, prom, _, phtml, pmods, _, ptables, _ in programs:
         mods_clone, rom_clone = can_clone(pmods[0], res), can_clone(prom, res)
         ptop = f'p{n}/{"romfs.img" if prom.is_file() else "romfs"}'
         place_rom = plan_data(f'GameData{n}', ptop, f'program {n} game files', inventory(prom),
@@ -638,13 +648,13 @@ def pack(a):
     if programs:
         rows = ['# The programs of this game (dm/mac/pack_app.py; hle_oe.c DM_PROGRAMS)',
                 '\t'.join(['0', 'exe=@C@/MacOS/dmhost', 'arg=@R@/dm', 'cwd=@S@', f'DM_ROMFS=@R@/{rtop}', 'DM_MSL_DIR=@R@/msl'] + (['DM_NVN_SHMAP=@R@/dm/shader_map.tsv'] if (dm / 'shader_map.tsv').is_file() else []) + (['DM_PSO_BUNDLE=@R@/pso'] if pso else []))]
-        for n, _, _, phtml, pmods, _, ptables in programs:
+        for n, _, _, phtml, pmods, _, ptables, _ in programs:
             pdm = dm / f'p{n}'
             mods_clone, ptop, place_rom = program_data[n]
             pdm.mkdir(parents=True); copy(pmods, pdm, mods_clone); copy(ptables, pdm, False)
             place_rom()
             if phtml.is_dir(): copy([phtml], res / f'p{n}/html', False)
-            rows.append('\t'.join([n, 'exe=@C@/MacOS/dmhost', f'arg=@R@/dm/p{n}', 'cwd=@S@', f'DM_ROMFS=@R@/{ptop}', f'DM_MSL_DIR=@R@/msl/p{n}', f'DM_NVN_SHMAP=@R@/dm/p{n}/shader_map.tsv', f'DM_PROGRAM={n}']))
+            rows.append('\t'.join([n, 'exe=@C@/MacOS/dmhost', f'arg=@R@/dm/p{n}', 'cwd=@S@', f'DM_ROMFS=@R@/{ptop}', f'DM_MSL_DIR=@R@/msl/p{n}'] + ([f'DM_NVN_SHMAP=@R@/dm/p{n}/shader_map.tsv'] if (pdm / 'shader_map.tsv').is_file() else []) + [f'DM_PROGRAM={n}']))
         (dm / 'programs.tsv').write_text('\n'.join(rows) + '\n')
     icon = bool(a.icon)
     if icon: step('icon'); make_icns(a.icon, res / 'AppIcon.icns')
@@ -655,7 +665,6 @@ def pack(a):
         if a.nextendo_client_id: info['DMNextendoClientID'] = a.nextendo_client_id
     if nso_syms.audio_input_capable(mods + [module for program in programs for module in program[4]]):
         info['NSMicrophoneUsageDescription'] = f'{a.name} uses the microphone for in-game audio input.'
-    commit = source_commit()
     if commit: info['DMCommit'] = commit
     if msl_dst.name.startswith('b-'): info['DMChain'] = msl_dst.name[2:]   # the library chain the app carries (a Vulkan or GL game's vk / gl has none)
     (c / 'Info.plist').write_bytes(plistlib.dumps(info))
@@ -705,6 +714,9 @@ def parse(argv):
     ap.add_argument('--env-file', help='environment switches baked in (Resources/dm/env.txt)')
     ap.add_argument('--settings', help='the game\'s launcher settings (dm/games/settings.py output; Resources/dm/launcher.json, which the Mac front end reads)')
     ap.add_argument('--title-id', required=True); ap.add_argument('--name', required=True)
+    endpoint = HERE.parent / 'services/prewarm-inbox/endpoint.txt'
+    ap.add_argument('--prewarm-upload-url', default=os.environ.get('DM_PREWARM_UPLOAD_URL',
+                    endpoint.read_text(encoding='utf-8').strip() if endpoint.is_file() else None))
     ap.add_argument('--version'); ap.add_argument('--bundle-id'); ap.add_argument('--category'); ap.add_argument('--lang'); ap.add_argument('--marker', help='the profile\'s romfs_marker')
     ap.add_argument('--icon', help='the game icon (icon.jpg from the control data)')
     ap.add_argument('--sign', default='-', help='codesign identity (default: - = ad-hoc)')
