@@ -3356,17 +3356,29 @@ def nextendo_build(py, repo, exe_dir, patched, work, env, logs, g):
     """--nextendo: the game's online parts, after NX-Port-Studio's build (MIT). Nextendo's signed patch catalog (dm/tools/nextendo_patches.py, checked offline with
     dm/tools/nextendo_verify.swift) patches a copy of main when it lists this exact build, and the copy is rewritten into patched/nextendo, which the host maps in place of main when Nextendo
     is on (loader.c nextendo_main; the iPhone's app embeds it as module nmain, dm/ios/tools/gen_embed.py); offline and LAN do not use it. Then the public service profile
-    (dm/tools/nextendo_services.py) goes into <id>_build/nextendo-services. Returns the profile's routes.tsv (DM_NEXTENDO_ROUTES). No account data is read or written here: the player
+    (dm/tools/nextendo_services.py) goes into <id>_build/nextendo-services. Returns the profile's routes.tsv (DM_NEXTENDO_ROUTES), or None for an app without Nextendo: the profile could not be prepared (no network), or Nextendo's patch for this build does not apply. No account data is read or written here: the player
     signs in with dm/host/nextendo_login on the Mac, on the app's settings screen on the iPhone"""
-    import nextendo_patches, nextendo_services
+    import http.client, nextendo_patches, nextendo_services
     PROG.add(2); PROG.stage('Nextendo game patch', step='signed patch catalog and exact main build')
     destination, source = patched / 'nextendo', work / 'nextendo-source/main'
-    try:
-        catalog = nextendo_patches.verified_catalog(repo, work / 'nextendo-catalog')
-        applied = nextendo_patches.prepare_nso(exe_dir / 'main', source, g.id.lower(), catalog)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        raise BuildError(f'Nextendo game patch could not be verified, no game code was changed: {error}') from error
-    if not applied:
+    # Nextendo is never needed to build or play: offline, with a silent server or with the catalog expired (24 h at most), the build goes on without the patch, on one
+    # warned stage line, and the offline and LAN game is the same either way. An old patched copy goes too, as no current catalog vouches for it. A catalog that lists this
+    # build with a patch that does not apply (other bytes, a format this adapter does not apply: apply_image) builds the app without Nextendo, also on a warned line: the
+    # game would go online without the patch Nextendo says it needs
+    try: catalog = nextendo_patches.verified_catalog(repo, work / 'nextendo-catalog')
+    except (OSError, ValueError, subprocess.CalledProcessError, http.client.HTTPException) as error:
+        catalog, applied = None, None
+        rmtree(destination)
+        PROG.end(f'built without the Nextendo game patch, no game code was changed (build again online to add it): {error}', warn=True)
+    if catalog is not None:
+        try: applied = nextendo_patches.prepare_nso(exe_dir / 'main', source, g.id.lower(), catalog)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            rmtree(destination)
+            PROG.end(f"built without Nextendo, playable offline and on LAN: Nextendo's patch for this build does not apply, no game code was changed: {error}", warn=True)
+            PROG.add(-1)   # no services stage
+            return None
+    if catalog is None: pass   # skipped above
+    elif not applied:
         rmtree(destination)
         PROG.end('Nextendo publishes no patch for this exact build')
     else:
@@ -3384,7 +3396,9 @@ def nextendo_build(py, repo, exe_dir, patched, work, env, logs, g):
             PROG.end(f'{", ".join(applied)} (catalog revision {catalog["revision"]}) rewritten into {destination}; gameplay with it is unverified')
     PROG.stage('Nextendo services', step='public service profile')
     try: services = nextendo_services.prepare(repo, g.id.lower(), work / 'nextendo-services')
-    except (OSError, ValueError) as error: raise BuildError(f'Nextendo service profile could not be prepared: {error}') from error
+    except (OSError, ValueError, http.client.HTTPException) as error:   # the provider CA, fetched once and then cached, was not reachable: an app without Nextendo, playable offline and on LAN
+        PROG.end(f'built without Nextendo, playable offline and on LAN (build again online to add it): {error}', warn=True)
+        return None
     PROG.end(str(services))
     return services / 'routes.tsv'
 

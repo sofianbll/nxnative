@@ -49,7 +49,7 @@ def public_ca(authority, filename):
     if not re.fullmatch(official, url):
         raise ValueError('The Nextendo CA must come from its official source')
     request = urllib.request.Request(url, headers={'User-Agent': 'nxnative'})
-    with urllib.request.build_opener(_NoRedirect).open(request, timeout=15) as response: encoded = response.read(65537)
+    with urllib.request.build_opener(_NoRedirect).open(request, timeout=5) as response: encoded = response.read(65537)
     if len(encoded) > 65536: raise ValueError('Nextendo CA exceeds its bounds')
     match = re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----\s*([A-Za-z0-9+/=\r\n]+)\s*-----END CERTIFICATE-----\s*', encoded)
     if not match: raise ValueError('Expected exactly one public Nextendo certificate')

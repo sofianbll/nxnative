@@ -15,13 +15,14 @@ static unsigned requests,catalogRequests,archiveRequests,conditionals;
     if([path isEqual:@"/service-catalog/v1/game-catalog"]){
         @synchronized(DmBcatFixtureProtocol.class){catalogRequests++;}
         if([fixtureMode isEqual:@"interrupt"]){[@"ready" writeToFile:[fixtureRoot stringByAppendingPathComponent:@"interrupt-ready"] atomically:YES encoding:NSUTF8StringEncoding error:nil];return;}
-        // The catalog uses part of the launch budget, then the archive stalls.
-        // A fresh per-request deadline would incorrectly add another 12 seconds.
+        // The catalog outlasts the launch budget (2 s): the game must start with
+        // the last validated calendar while the refresh goes on in the background.
         if([fixtureMode isEqual:@"timeout"])[NSThread sleepForTimeInterval:4];
         if([fixtureMode isEqual:@"error"]){[self.client URLProtocol:self didFailWithError:[NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCannotConnectToHost userInfo:nil]];return;}
         file=[fixtureMode isEqual:@"invalid"]?@"invalid.json":@"catalog.json";
     }else if([path isEqual:@"/api/bcat/0100f43008c44000"]){
         @synchronized(DmBcatFixtureProtocol.class){archiveRequests++;if([[self.request valueForHTTPHeaderField:@"If-None-Match"] isEqual:@"\"delivery-v1\""])conditionals++;}
+        if([fixtureMode isEqual:@"delivery-slow"])[NSThread sleepForTimeInterval:3];   // past the launch's 2 s: the game starts with the cache
         if([fixtureMode isEqual:@"delivery-304"])status=304;
         else if([fixtureMode hasPrefix:@"delivery-bad"])file=@"delivery-bad.zip";
         else if([fixtureMode isEqual:@"delivery-updated"])file=@"delivery-updated.zip";
@@ -75,8 +76,13 @@ int main(int argc,const char **argv){@autoreleasepool{
         BOOL offline=[fixtureMode isEqual:@"delivery-offline"];
         BOOL unavailable=offline||[fixtureMode hasSuffix:@"-empty"]||[fixtureMode isEqual:@"delivery-unlisted"];
         setenv("DM_NETWORK",offline?"offline":"nextendo",1);
+        uint64_t started=monotonicTime();
         dm_bcat_start(fixtureRoot.fileSystemRepresentation,"0100F43008C44000",!offline);
         const char *name=unavailable?NULL:[fixtureMode isEqual:@"delivery-updated"]?"replacement":"delivery";
+        if([fixtureMode isEqual:@"delivery-slow"]){   // the background update may already have asked again
+            if(monotonicTime()-started>3*NSEC_PER_SEC||!archiveRequests||dm_bcat_overlay()||check_delivery_sdk(name))return 1;
+            printf("slow\n");return 0;
+        }
         if(dm_bcat_overlay()||archiveRequests!=(offline||[fixtureMode isEqual:@"delivery-unlisted"]?0:1)||check_delivery_sdk(name))return 1;
         printf("%u\n",conditionals);
         return 0;

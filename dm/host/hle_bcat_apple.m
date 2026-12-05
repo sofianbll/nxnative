@@ -22,6 +22,10 @@
 // retain their existing per-request limits. No wall-clock or cache-age shortcut.
 static _Thread_local uint64_t launchDeadline;
 static uint64_t monotonicTime(void){return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);}
+// Nextendo is never needed to play: the launch check holds the game's start this long at most. When it has not finished by then the game starts
+// with the last validated snapshot, and the check goes on in the background (a calendar's refresh(): later delivery opens use it; a generic
+// delivery's backgroundDelivery(): the next launch serves it). A background job's own budget is BACKGROUND_BUDGET
+static const uint64_t LAUNCH_WAIT=2*NSEC_PER_SEC,BACKGROUND_BUDGET=60*NSEC_PER_SEC;
 
 static NSString *const provider = @"https://nextendo.network";
 static NSString *const catalogURL = @"https://nextendo.network/service-catalog/v1/game-catalog";
@@ -391,53 +395,76 @@ static NSString *publishDelivery(NSString *cache, NSString *pointer, NSDictionar
     [NSFileManager.defaultManager removeItemAtPath:root error:nil];return nil;
 }
 
-static void selectDelivery(NSDictionary *profile) {
-    launchDeadline=monotonicTime()+12*NSEC_PER_SEC;
-    NSString *cache=[[supportDirectory() stringByAppendingPathComponent:startTitle.uppercaseString] stringByAppendingPathComponent:@"bcat-nextendo"];
-    NSDictionary *old=nil;NSString *root=nil;uint64_t bytes=0;NSInteger status=0;NSUInteger count=0;BOOL fresh=NO;
-    if(safeDirectory(cache,YES)){
-        int dir=open(cache.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-        struct stat st;
-        if(dir>=0&&!fstat(dir,&st)&&st.st_uid==geteuid()&&((st.st_mode&0777)==0700||!fchmod(dir,0700))){
-            int lock=openat(dir,".update.lock",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
-            BOOL updating=lock>=0&&!fstat(lock,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&!flock(lock,LOCK_EX|LOCK_NB);
-            root=currentDelivery(cache,&old,&bytes);count=[old[@"files"] count];
-            if(updating){
-                NSString *etag=nil;
-                NSData *zip=download([provider stringByAppendingFormat:@"/api/bcat/%@",startTitle],zipLimit,old[@"etag"],&status,&etag);
-                NSString *fallback=profile[@"bcatFallback"];
-                if(zip&&(status==204||status==404)&&lowerHex(fallback,16)&&![startTitle isEqual:fallback]){
-                    zip=download([provider stringByAppendingFormat:@"/api/bcat/%@",fallback],zipLimit,nil,&status,NULL);
-                    etag=nil; // a validator for the fallback URL does not apply to the primary
-                }
-                if(zip&&status==200){
-                    NSString *sha=digest(zip),*pointer=[cache stringByAppendingPathComponent:@"current.json"];
-                    if([sha isEqual:old[@"archiveSHA256"]]){
-                        if(etag?![etag isEqual:old[@"etag"]]:old[@"etag"]!=nil){
-                            NSMutableDictionary *m=[old mutableCopy];m[@"etag"]=etag;atomicWrite(jsonData(m),pointer);
-                        }
-                    }else{
-                        NSDictionary<NSString *,NSData *> *files=unzipPackage(zip,NO,NULL);
-                        NSString *installed=files?publishDelivery(cache,pointer,files,sha,etag):nil;
-                        if(installed){
-                            root=installed;count=files.count;fresh=YES;bytes=0;
-                            for(NSData *data in files.objectEnumerator)bytes+=data.length;
-                        }
-                    }
-                }
-            }
-            if(lock>=0)close(lock);
+// Under the cache's update lock, within this thread's launchDeadline: asks the provider for the title's delivery (or its fallback's) and
+// publishes a new generation when it changed. Returns the generation now current (root, count, bytes), which is *root unchanged when nothing new came
+static BOOL updateDelivery(NSString *cache,NSDictionary *profile,NSDictionary *old,NSString **root,NSUInteger *count,uint64_t *bytes,NSInteger *status){
+    NSString *etag=nil;
+    NSData *zip=download([provider stringByAppendingFormat:@"/api/bcat/%@",startTitle],zipLimit,old[@"etag"],status,&etag);
+    NSString *fallback=profile[@"bcatFallback"];
+    if(zip&&(*status==204||*status==404)&&lowerHex(fallback,16)&&![startTitle isEqual:fallback]){
+        zip=download([provider stringByAppendingFormat:@"/api/bcat/%@",fallback],zipLimit,nil,status,NULL);
+        etag=nil; // a validator for the fallback URL does not apply to the primary
+    }
+    if(!zip||*status!=200)return NO;
+    NSString *sha=digest(zip),*pointer=[cache stringByAppendingPathComponent:@"current.json"];
+    if([sha isEqual:old[@"archiveSHA256"]]){
+        if(etag?![etag isEqual:old[@"etag"]]:old[@"etag"]!=nil){
+            NSMutableDictionary *m=[old mutableCopy];m[@"etag"]=etag;atomicWrite(jsonData(m),pointer);
         }
+        return NO;
+    }
+    NSDictionary<NSString *,NSData *> *files=unzipPackage(zip,NO,NULL);
+    NSString *installed=files?publishDelivery(cache,pointer,files,sha,etag):nil;
+    if(!installed)return NO;
+    *root=installed;*count=files.count;*bytes=0;
+    for(NSData *data in files.objectEnumerator)*bytes+=data.length;
+    return YES;
+}
+// The cache's folder, opened safely, and its update lock taken without waiting: the folder's descriptor (the caller closes both), or -1
+static int openDeliveryCache(NSString *cache,int *lock){
+    *lock=-1;
+    if(!safeDirectory(cache,YES))return -1;
+    int dir=open(cache.fileSystemRepresentation,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    struct stat st;
+    if(dir<0)return -1;
+    if(fstat(dir,&st)||st.st_uid!=geteuid()||((st.st_mode&0777)!=0700&&fchmod(dir,0700))){close(dir);return -1;}
+    int fd=openat(dir,".update.lock",O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+    if(fd>=0&&!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_uid==geteuid()&&!flock(fd,LOCK_EX|LOCK_NB))*lock=fd;
+    else if(fd>=0)close(fd);
+    return dir;
+}
+// The launch check did not finish in LAUNCH_WAIT: the game runs with what it served, and this finishes the update for the next launch
+static void backgroundDelivery(NSString *cache,NSDictionary *profile){
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{@autoreleasepool{
+        launchDeadline=monotonicTime()+BACKGROUND_BUDGET;
+        int lock,dir=openDeliveryCache(cache,&lock);NSDictionary *old=nil;uint64_t bytes=0;NSInteger status=0;NSUInteger count=0;BOOL fresh=NO;
+        if(lock>=0){NSString *root=currentDelivery(cache,&old,&bytes);fresh=updateDelivery(cache,profile,old,&root,&count,&bytes,&status);close(lock);}
         if(dir>=0)close(dir);
+        launchDeadline=0;
+        fprintf(stderr,"bcat nextendo title=%s background http=%ld %s\n",startTitle.uppercaseString.UTF8String,(long)status,
+                lock<0?"skipped (another update runs)":fresh?"installed for the next launch":"nothing new");
+    }});
+}
+
+static void selectDelivery(NSDictionary *profile) {
+    launchDeadline=monotonicTime()+LAUNCH_WAIT;
+    NSString *cache=[[supportDirectory() stringByAppendingPathComponent:startTitle.uppercaseString] stringByAppendingPathComponent:@"bcat-nextendo"];
+    NSDictionary *old=nil;NSString *root=nil;uint64_t bytes=0;NSInteger status=0;NSUInteger count=0;BOOL fresh=NO,late=NO;
+    int lock,dir=openDeliveryCache(cache,&lock);
+    if(dir>=0){
+        root=currentDelivery(cache,&old,&bytes);count=[old[@"files"] count];
+        if(lock>=0){fresh=updateDelivery(cache,profile,old,&root,&count,&bytes,&status);late=!fresh&&monotonicTime()>=launchDeadline;close(lock);}
+        close(dir);
     }
     launchDeadline=0;
+    if(late)backgroundDelivery(cache,profile);
     if(root&&strlcpy(deliveryPath,root.fileSystemRepresentation,sizeof deliveryPath)<sizeof deliveryPath){
         DmBcatRefresh *job=[DmBcatRefresh new];job.status=9;job.bytes=bytes;
         pthread_mutex_lock(&refreshLock);activeRefresh=job;pthread_mutex_unlock(&refreshLock);
     }else{deliveryPath[0]=0;count=0;}
     genericDelivery=YES;
-    fprintf(stderr,"bcat nextendo title=%s http=%ld files=%zu served=%s\n",startTitle.uppercaseString.UTF8String,(long)status,(size_t)count,
-            !deliveryPath[0]?"none":fresh?"fresh":"cache");
+    fprintf(stderr,"bcat nextendo title=%s http=%ld files=%zu served=%s%s\n",startTitle.uppercaseString.UTF8String,(long)status,(size_t)count,
+            !deliveryPath[0]?"none":fresh?"fresh":"cache",late?" (check timed out, updating in the background)":"");
 }
 
 static NSString *refreshSnapshot(NSString **error){
@@ -473,18 +500,24 @@ static void refresh(void) {
 static void selectAtLaunch(NSString *seed){
     activeRoot=current(activeCache,startTitle,activeVersion)?:current(seed,startTitle,activeVersion);latestRoot=activeRoot;
     if(startOnline){
-        launchDeadline=monotonicTime()+12*NSEC_PER_SEC;
+        launchDeadline=monotonicTime()+LAUNCH_WAIT;
         fprintf(stderr,"BCAT: checking calendar for this launch before game startup\n");
         NSDictionary *before=activeRoot?snapshot(activeRoot,startTitle,activeVersion):nil;
         NSString *why=nil,*selected=refreshSnapshot(&why);BOOL timedOut=monotonicTime()>=launchDeadline;
         launchDeadline=0;
-        DmBcatRefresh *job=[DmBcatRefresh new];job.status=9;job.result=selected?0:1;job.bytes=snapshotBytes(selected);
-        pthread_mutex_lock(&refreshLock);activeRefresh=job;lastRefresh=NSDate.date.timeIntervalSince1970;pthread_mutex_unlock(&refreshLock);
+        if(selected||!timedOut){
+            DmBcatRefresh *job=[DmBcatRefresh new];job.status=9;job.result=selected?0:1;job.bytes=snapshotBytes(selected);
+            pthread_mutex_lock(&refreshLock);activeRefresh=job;lastRefresh=NSDate.date.timeIntervalSince1970;pthread_mutex_unlock(&refreshLock);
+        }
         if(selected){
             NSDictionary *after=snapshot(selected,startTitle,activeVersion);BOOL same=[before[@"archiveSHA256"] isEqual:after[@"archiveSHA256"]];
             activeRoot=selected;latestRoot=selected;
             fprintf(stderr,"BCAT: calendar check validated (%s); selected before game startup\n",same?"unchanged":"updated");
-        }else fprintf(stderr,"BCAT: calendar check %s; %s (freshness not confirmed)\n",timedOut?"timed out":"unavailable or invalid",activeRoot?"last validated snapshot retained":"no validated calendar available");
+        }else{
+            fprintf(stderr,"BCAT: calendar check %s; %s (freshness not confirmed)%s\n",timedOut?"timed out":"unavailable or invalid",activeRoot?"last validated snapshot retained":"no validated calendar available",
+                    timedOut?"; refreshing in the background":"");
+            if(timedOut)refresh();   // delivery opens use its result; the RomFS overlay stays this session's
+        }
     }else fprintf(stderr,"BCAT: offline mode; %s (freshness not checked)\n",activeRoot?"validated local calendar selected":"no validated calendar available");
     if(activeRoot){strlcpy(overlayPath,[activeRoot stringByAppendingPathComponent:@"files"].fileSystemRepresentation,sizeof overlayPath);strlcpy(deliveryPath,[[activeRoot stringByAppendingPathComponent:@"files"] stringByAppendingPathComponent:@"DebugUnderPilot/bcat"].fileSystemRepresentation,sizeof deliveryPath);}
 }

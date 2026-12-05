@@ -808,7 +808,13 @@ nextendo-social: $(B)/t_nextendo_social
 	$(B)/t_nextendo_social
 nextendo-social-sanitize: $(B)/t_nextendo_social_asan
 	$(B)/t_nextendo_social_asan
-run: nextendo-account nextendo-api nextendo-social
+# The host's sign-in without Nextendo (hle_nextendo_login_apple.m): a game waits 2 s at most, the session fetches ahead, the refresh lock is bounded; a stand-in fetch, no request
+$(B)/t_nextendo_login: t_nextendo_login.m ../hle_nextendo_login_apple.m ../nextendo_login_apple.inc ../nextendo_account.h ../nextendo_social.h ../nextendo_api_apple.h | $(B)
+	$(CLANG) -O1 -g -fobjc-arc -Wall -Wextra -Werror -o $@ t_nextendo_login.m -framework Foundation -framework Security
+.PHONY: nextendo-login
+nextendo-login: $(B)/t_nextendo_login
+	$(B)/t_nextendo_login
+run: nextendo-account nextendo-api nextendo-social nextendo-login
 $(B)/t_online_policy: t_online_policy.c $(NET_SOURCES) $(NET_HEADERS) | $(B)
 	$(CLANG) -O1 -g -Wall -Wextra -Werror -o $@ t_online_policy.c t_net_write_stub.c ../hle_net_backend.c ../hle_nsd_backend.c
 $(B)/t_online_policy_asan: t_online_policy.c $(NET_SOURCES) $(NET_HEADERS) | $(B)

@@ -33,7 +33,11 @@ static NSString *const kNxUserInfoEndpoint __attribute__((unused)) = @"https://n
 // The redirect is http://127.0.0.1:<port>/callback. That client was registered with this port, so it is tried first; Nextendo also takes
 // other loopback ports, which are used when it is busy.
 static const uint16_t kNxCallbackPort __attribute__((unused)) = 47823;
-static const NSTimeInterval kNxTimeout __attribute__((unused)) = 12;
+// Each request's whole deadline. Nextendo is never needed to play: the host renews the sign-in off the game's thread and a game waits for it
+// about 2 s at most (hle_nextendo_login_apple.m), so a silent server costs a background refresh this long per request, never the game
+static const NSTimeInterval kNxTimeout __attribute__((unused)) = 5;
+// How long a refresh waits for another one (another process: the Mac tool, the iPhone launcher's check) to release the lock before it gives up
+static const NSTimeInterval kNxLockWait __attribute__((unused)) = 15;
 enum { kNxRefreshMax = 8192, kNxReplyMax = 64 * 1024 };
 
 __attribute__((unused)) static void nxl_fail(NSString **error, NSString *text) { if (error) *error = text; }
@@ -322,12 +326,22 @@ __attribute__((unused)) static NSString *nxl_refusal_words(id given) {
 
 // Each refresh replaces the token the next one needs, so one runs at a time, across threads and processes (the Mac tool beside dmhost,
 // the iPhone launcher's check beside the game): an exclusive flock on a file in the sign-in's folder. The descriptor (close releases it),
-// or -1 when the folder does not exist, which means no sign-in is saved either
-__attribute__((unused)) static int nxl_lock(void) {
+// -1 when the folder does not exist, which means no sign-in is saved either, or -2 when another holder kept it past `seconds`: then the
+// caller must not refresh (a second refresh with the same token would be refused, and a refused token is deleted)
+enum { kNxLockBusy = -2 };
+__attribute__((unused)) static int nxl_lock_within(NSTimeInterval seconds) {
     int fd = open([nxl_dir() stringByAppendingPathComponent:@".lock"].fileSystemRepresentation, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd >= 0 && flock(fd, LOCK_EX) != 0) { close(fd); fd = -1; }
-    return fd;
+    if (fd < 0) return -1;
+    const uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + (uint64_t)(fmax(seconds, 0) * NSEC_PER_SEC);
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        if (errno != EWOULDBLOCK && errno != EINTR) { close(fd); return -1; }
+        if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) >= deadline) { close(fd); return kNxLockBusy; }
+        usleep(50 * 1000);
+    }
 }
+__attribute__((unused)) static int nxl_lock(void) { return nxl_lock_within(kNxLockWait); }
+__attribute__((unused)) static NSString *const kNxLockBusyText = @"another Nextendo sign-in renewal is still running; try again in a moment";
 
 // From an access token to a game token's record: /api/nex-token, then the account check. nil and the reason when a step fails
 __attribute__((unused)) static NSDictionary *nxl_record_for(NSString *access, NSString **error) {
@@ -352,6 +366,7 @@ __attribute__((unused)) static NSDictionary *nxl_game_record_access(NSString **e
     NSString *client = nxl_client_id();
     if (!client) { nxl_fail(error, kNxNoClient); return nil; }
     int lock = nxl_lock();
+    if (lock == kNxLockBusy) { nxl_fail(error, kNxLockBusyText); return nil; }
     NSString *refresh = nxl_read_refresh();
     NSString *access = refresh ? nxl_token(@{@"grant_type": @"refresh_token", @"refresh_token": refresh, @"client_id": client}, error) : nil;
     if (lock >= 0) close(lock);
@@ -465,6 +480,7 @@ __attribute__((unused)) static NSDictionary *nxl_finish_sign_in(NSDictionary<NSS
     if (!client) { nxl_fail(error, kNxNoClient); return nil; }
     NSDictionary *grant = @{@"grant_type": @"authorization_code", @"code": code, @"code_verifier": verifier, @"redirect_uri": redirect, @"client_id": client};
     int lock = nxl_lock();
+    if (lock == kNxLockBusy) { nxl_fail(error, kNxLockBusyText); return nil; }
     nxl_write_refresh(nil);
     NSString *access = nxl_token(grant, error), *saved = nxl_read_refresh();
     if (lock >= 0) close(lock);

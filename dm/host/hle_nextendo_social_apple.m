@@ -241,7 +241,8 @@ uint32_t dm_nextendo_social_publish(unsigned status,const uint8_t *app_field,siz
 // ---- The account's Mii, from the start of a Nextendo session (loader.c nextendo_main) ----
 void dm_guest_host_wait_begin(void);
 void dm_guest_host_wait_end(void);
-enum { MII_STORE_SIZE=0x44, PROFILE_WAIT_S=5 };
+// The game waits this long at most for the profile when it lists Miis: Nextendo is never needed to play, so a slow profile only leaves the account's Mii out this run
+enum { MII_STORE_SIZE=0x44, PROFILE_WAIT_MS=1000 };
 static dispatch_group_t g_profile_fetch;   // the account's profile, asked for once at the start
 static NSData *g_account_mii;              // its Mii's StoreData, written before g_profile_fetch completes
 
@@ -261,8 +262,8 @@ static NSData *account_mii_fetch(void) {
 // hle_mii.c: the account's Mii for the game's Mii database, waiting a few seconds at most for the profile asked for at the start
 int dm_nextendo_account_mii(uint8_t store[MII_STORE_SIZE]) {
     if(!store||!g_profile_fetch||!dm_net_nextendo_enabled())return 0;
-    dm_guest_host_wait_begin(); long late=dispatch_group_wait(g_profile_fetch,dispatch_time(DISPATCH_TIME_NOW,PROFILE_WAIT_S*NSEC_PER_SEC)); dm_guest_host_wait_end();
-    if(late){fprintf(stderr,"[dm] [RED] nextendo: the account's profile did not arrive in %d s: its Mii is not listed this run\n",PROFILE_WAIT_S);return 0;}
+    dm_guest_host_wait_begin(); long late=dispatch_group_wait(g_profile_fetch,dispatch_time(DISPATCH_TIME_NOW,(int64_t)PROFILE_WAIT_MS*NSEC_PER_MSEC)); dm_guest_host_wait_end();
+    if(late){fprintf(stderr,"[dm] [RED] nextendo: the account's profile did not arrive in %d ms: its Mii is not listed this run\n",PROFILE_WAIT_MS);return 0;}
     if(g_account_mii.length!=MII_STORE_SIZE)return 0;
     memcpy(store,g_account_mii.bytes,MII_STORE_SIZE); return 1;
 }
@@ -270,9 +271,12 @@ int dm_nextendo_account_mii(uint8_t store[MII_STORE_SIZE]) {
 // No play time is sent. Nextendo keeps each game's play time per account, and since 2026-11-15 only its own emulator may write it: a history
 // write from a third-party app's token answers 403 ("Le jeton de jeu d'une application tierce n'ouvre pas cette route"), and its developer wiki
 // says writing the history is not open to OAuth tokens
+// The sign-in is fetched first, on the same queue (hle_nextendo_login_apple.m dm_nextendo_login_prefetch): the game's first account call then
+// finds it ready instead of waiting for it. A host without the sign-in has none
+__attribute__((weak)) void dm_nextendo_login_prefetch(void) {}
 void dm_nextendo_session_start(void) {
     static atomic_bool started; if(atomic_exchange(&started,true))return;
     dispatch_queue_t queue=dispatch_get_global_queue(QOS_CLASS_UTILITY,0);
     g_profile_fetch=dispatch_group_create();
-    dispatch_group_async(g_profile_fetch,queue,^{ @autoreleasepool { g_account_mii=account_mii_fetch(); } });
+    dispatch_group_async(g_profile_fetch,queue,^{ @autoreleasepool { dm_nextendo_login_prefetch(); g_account_mii=account_mii_fetch(); } });
 }

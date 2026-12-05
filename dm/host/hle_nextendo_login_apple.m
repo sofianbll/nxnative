@@ -4,6 +4,9 @@
 // (dm/ios/Sources/NextendoSignIn.m). A record is reused until two minutes before its game token expires. After a failed fetch
 // the next attempt waits 30 seconds; meanwhile the current record serves until its own expiry, and with none the game sees no account
 // rather than a made-up one.
+// Nextendo is never needed to play: the fetch runs on a queue of its own, started at the start of the Nextendo session
+// (dm_nextendo_login_prefetch, hle_nextendo_social_apple.m), and a game's call waits for it GAME_WAIT seconds at most, then goes on
+// with what there is (no account: the game shows its own offline error). A record about to expire serves while the next one is fetched.
 // The refresh's OAuth access token is kept beside it, in memory only and never logged: /api/me, /api/friends and /api/presence take it
 // (dm_nextendo_login_access; /api/me refuses the nx2 game token). /api/online-status takes the nx2 game token instead (hle_nextendo_apple.m
 // dm_nextendo_api_bearer) and says why Nextendo refuses online play (dm_nextendo_login_online_check), which a game's own login cannot show:
@@ -19,6 +22,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 
 void dm_guest_host_wait_begin(void);
 void dm_guest_host_wait_end(void);
@@ -26,16 +30,22 @@ void dm_nextendo_login_online_check(const char *when);
 void dm_nextendo_session_start(void);   // hle_nextendo_social_apple.m (loader.c has a weak empty default)
 
 enum { ACCESS_LIFE = 50 * 60 };   // Nextendo's access tokens live an hour; one older than this is renewed first
+static const double GAME_WAIT = 2;      // seconds a game's call waits for a fetch in flight when it has nothing to serve
+static const double PREFETCH_WAIT = 30; // a background caller's bound: the fetch's own requests end sooner (kNxTimeout each)
 
 static struct {
     pthread_mutex_t lock;
+    pthread_cond_t fetched;     // broadcast when a fetch ends
+    bool fetching;              // one fetch at a time, off the lock
     NSData *json;               // the current record, encoded
     NSTimeInterval expires;     // its game token's expiry
     NSTimeInterval next_try;    // no fetch before this after a failure
     NSString *access;           // the refresh's access token, and when it was issued
     NSTimeInterval access_at;
     NSString *username;         // the last successful sign-in, without exposing the credential
-} g_cache = {.lock = PTHREAD_MUTEX_INITIALIZER};
+} g_cache = {.lock = PTHREAD_MUTEX_INITIALIZER, .fetched = PTHREAD_COND_INITIALIZER};
+// The fetch itself: the saved sign-in to a game record (nextendo_login_apple.inc); tests put a stand-in here
+static NSDictionary *(*g_fetch)(NSString **error, NSString **access) = nxl_game_record_access;
 static _Atomic int g_display_online = -1;   // unknown, denied or allowed by the last online-status reply
 
 int dm_nextendo_login_display(char username[33], int *online) { @autoreleasepool {
@@ -49,9 +59,7 @@ int dm_nextendo_login_display(char username[33], int *online) { @autoreleasepool
     return n != 0;
 } }
 
-static void refresh_locked(NSTimeInterval now) {
-    NSString *why = nil, *access = nil;
-    NSDictionary *record = nxl_game_record_access(&why, &access);
+static void store_locked(NSDictionary *record, NSString *access, NSString *why, NSTimeInterval now) {
     NSData *json = record ? [NSJSONSerialization dataWithJSONObject:record options:0 error:nil] : nil;
     if (!json) {   // the current record, if any, serves until its own expiry (provide_credential checks it)
         g_cache.next_try = now + 30;
@@ -66,13 +74,40 @@ static void refresh_locked(NSTimeInterval now) {
     fprintf(stderr, "[dm] nextendo: signed in as %s\n", [record[@"identity"][@"username"] UTF8String]);
 }
 
+// Starts a fetch on a queue unless one runs or the last failure is under 30 s old. The network round trips run without the lock
+static void fetch_start_locked(NSTimeInterval now) {
+    if (g_cache.fetching || now < g_cache.next_try) return;
+    g_cache.fetching = true;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ @autoreleasepool {
+        NSString *why = nil, *access = nil;
+        NSDictionary *record = g_fetch(&why, &access);
+        pthread_mutex_lock(&g_cache.lock);
+        store_locked(record, record ? access : nil, why, nxl_now());
+        g_cache.fetching = false;
+        pthread_cond_broadcast(&g_cache.fetched);
+        pthread_mutex_unlock(&g_cache.lock);
+    } });
+}
+
+// Waits up to `seconds` for the fetch in flight, if any (the caller holds the lock)
+static void fetch_wait_locked(double seconds) {
+    struct timeval tv; gettimeofday(&tv, NULL);
+    double end = tv.tv_sec + tv.tv_usec / 1e6 + seconds;
+    struct timespec until = {.tv_sec = (time_t)end, .tv_nsec = (long)((end - floor(end)) * 1e9)};
+    while (g_cache.fetching && pthread_cond_timedwait(&g_cache.fetched, &g_cache.lock, &until) != ETIMEDOUT) {}
+}
+
+static bool record_usable_locked(NSTimeInterval now) { return g_cache.json && g_cache.expires > now; }
+
 static bool provide_credential(uint8_t *buffer, size_t capacity, size_t *size) { @autoreleasepool {
-    dm_guest_host_wait_begin();   // a refresh is network round trips, and other callers wait on the lock meanwhile: their guest cores are free
+    dm_guest_host_wait_begin();   // a caller may wait GAME_WAIT for a fetch in flight: its guest core is free meanwhile
     pthread_mutex_lock(&g_cache.lock);
     NSTimeInterval now = nxl_now();
-    bool stale = !g_cache.json || g_cache.expires - now < 120;
-    if (stale && now >= g_cache.next_try) refresh_locked(now);
-    bool usable = g_cache.json && g_cache.expires > now && g_cache.json.length <= capacity;
+    if (!g_cache.json || g_cache.expires - now < 120) {
+        fetch_start_locked(now);
+        if (!record_usable_locked(now)) { fetch_wait_locked(GAME_WAIT); now = nxl_now(); }
+    }
+    bool usable = record_usable_locked(now) && g_cache.json.length <= capacity;
     if (usable) { memcpy(buffer, g_cache.json.bytes, g_cache.json.length); *size = g_cache.json.length; }
     pthread_mutex_unlock(&g_cache.lock);
     dm_guest_host_wait_end();
@@ -88,12 +123,26 @@ static bool provide_credential(uint8_t *buffer, size_t capacity, size_t *size) {
     return usable;
 } }
 
-// The access token for Nextendo's account API, renewed when older than ACCESS_LIFE; nil without a sign-in or while a refresh fails
+// At the start of a Nextendo session, off the game's thread (hle_nextendo_social_apple.m dm_nextendo_session_start): starts the fetch
+// and waits for it, so the game's first account call finds the record ready. Never call it on the game's thread
+void dm_nextendo_login_prefetch(void) { @autoreleasepool {
+    pthread_mutex_lock(&g_cache.lock);
+    NSTimeInterval now = nxl_now();
+    if (!g_cache.json || g_cache.expires - now < 120 || !g_cache.access || now - g_cache.access_at >= ACCESS_LIFE) fetch_start_locked(now);
+    fetch_wait_locked(PREFETCH_WAIT);
+    pthread_mutex_unlock(&g_cache.lock);
+} }
+
+// The access token for Nextendo's account API, renewed when older than ACCESS_LIFE; nil without a sign-in or while a refresh fails.
+// Like a credential, it waits GAME_WAIT at most for a fetch in flight, and only when it has no token to give meanwhile
 NSString *dm_nextendo_login_access(void) { @autoreleasepool {
     dm_guest_host_wait_begin();
     pthread_mutex_lock(&g_cache.lock);
     NSTimeInterval now = nxl_now();
-    if ((!g_cache.access || now - g_cache.access_at >= ACCESS_LIFE) && now >= g_cache.next_try) refresh_locked(now);
+    if (!g_cache.access || now - g_cache.access_at >= ACCESS_LIFE) {
+        fetch_start_locked(now);
+        if (!g_cache.access || now - g_cache.access_at >= ACCESS_LIFE + 600) { fetch_wait_locked(GAME_WAIT); now = nxl_now(); }
+    }
     NSString *access = g_cache.access && now - g_cache.access_at < ACCESS_LIFE + 600 ? g_cache.access : nil;
     pthread_mutex_unlock(&g_cache.lock);
     dm_guest_host_wait_end();

@@ -83,19 +83,21 @@ def run():
         profile.write_text(json.dumps({'formatVersion': 1, 'titleID': '0100f43008c44000', 'bcat': True}))
         for mode, source, conditional in [('delivery-fresh', 'fresh', 0), ('delivery-304', 'cache', 1),
                                           ('delivery-noetag', 'cache', 1), ('delivery-bad', 'cache', 0),
-                                          ('delivery-bad-empty', 'none', 0), ('delivery-offline', None, 0),
+                                          ('delivery-bad-empty', 'none', 0), ('delivery-offline', None, 0), ('delivery-slow', 'cache', 'slow'),
                                           ('delivery-updated', 'fresh', 0), ('delivery-unlisted', None, 0)]:
             if mode == 'delivery-unlisted':
                 profile.write_text(json.dumps({'formatVersion': 1, 'titleID': '0100152000022000', 'bcat': True}))
             completed = subprocess.run([str(binary), str(root), mode, '-'], capture_output=True, text=True, timeout=15)
             assert completed.returncode == 0 and completed.stdout.strip() == str(conditional), (mode, completed)
             lines = [line for line in completed.stderr.splitlines() if line.startswith('bcat nextendo ')]
+            lines = [line for line in lines if ' background ' not in line]   # a background update's line, when it ended before the process
             assert lines == ([] if source is None else [
+                'bcat nextendo title=0100F43008C44000 http=0 files=1 served=cache (check timed out, updating in the background)' if mode == 'delivery-slow' else
                 f'bcat nextendo title=0100F43008C44000 http={304 if mode == "delivery-304" else 200} files={int(source != "none")} served={source}']), (mode, lines)
         store = root / 'home-delivery/Library/Application Support/nxnative/0100F43008C44000/bcat-nextendo'
         assert store.stat().st_mode & 0o777 == 0o700
         assert len([p for p in store.iterdir() if p.is_dir()]) == 2
-        print('BCAT generic launch and SDK: fresh, conditional, unchanged, replacement, unsafe ZIP fallback, no cache and offline/profile gates passed')
+        print('BCAT generic launch and SDK: fresh, conditional, unchanged, replacement, unsafe ZIP fallback, no cache, a slow provider (cache within 3 s) and offline/profile gates passed')
         cache = root / 'cache'
         def launch(mode, expected, *, use_cache=cache):
             child_env = os.environ.copy()
@@ -107,7 +109,9 @@ def run():
                 raise RuntimeError(f'BCAT scenario {mode} exited {completed.returncode}:\n{completed.stderr}')
             value = json.loads(completed.stdout)
             assert value['firstCalendarMarker'] == expected, (mode, value, completed.stderr)
-            if mode != 'offline' and not mode.startswith('gate-'):
+            if mode == 'timeout':   # the launch gave up after 2 s and a background refresh may already have asked again
+                assert value['catalogRequests'] in (1, 2), (mode, value)
+            elif mode != 'offline' and not mode.startswith('gate-'):
                 assert value['catalogRequests'] == (2 if mode == 'runtime-refresh' else 1), (mode, value)
             elif mode == 'offline':
                 assert value['requests'] == 0 and not value['freshAttempt'], value
@@ -131,9 +135,9 @@ def run():
         for mode in ['error', 'corrupt', 'invalid', 'timeout']:
             result = launch(mode, 2)
             assert result['result'] != 0
-            if mode == 'timeout':
-                assert 11 <= result['elapsed'] <= 14, result
-                assert result['archiveRequests'] == 1, result
+            if mode == 'timeout':   # Nextendo is never needed to play: the game starts after LAUNCH_WAIT (2 s) with the last validated calendar
+                assert 1.5 <= result['elapsed'] <= 3, result
+                assert result['archiveRequests'] == 0, result
             assert (cache / 'current.json').read_bytes() == pointer
             assert {str(p.relative_to(cache)): hashlib.sha256(p.read_bytes()).hexdigest() for p in cache.rglob('*') if p.is_file()} == inventory
         launch('offline', 2)

@@ -34,7 +34,7 @@ class NextendoServicesTests(unittest.TestCase):
                     n.public_ca(value, 'provider-ca.der')
                 for call in opened.call_args_list:
                     self.assertEqual(call.args[0].full_url, url)
-                    self.assertEqual(call.kwargs['timeout'], 15)
+                    self.assertEqual(call.kwargs['timeout'], 5)
             headers = Message()
             headers['Location'] = 'https://outside.invalid/other.pem'
             with HTTPError(url, 302, 'Found', headers, io.BytesIO()) as redirect:

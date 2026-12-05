@@ -20,6 +20,7 @@ import nso
 ENDPOINT = 'https://nextendo.network/service-catalog/v1/npln-patches'
 MAX_DOCUMENT = 2 * 2**20
 MAX_IMAGE = 512 * 2**20
+FETCH_TIMEOUT = 5   # seconds: offline the build goes on without the patch (build_ipa_from_nsp.py nextendo_build), so a silent server must not hold it for long
 
 
 def strict_json(data):
@@ -61,7 +62,7 @@ def verified_catalog(repository, cache, games=False):
                 return value
         endpoint = 'https://nextendo.network/service-catalog/v1/game-catalog' if games else ENDPOINT
         request = urllib.request.Request(endpoint, headers={'User-Agent': 'nxnative'})
-        with urllib.request.urlopen(request, timeout=20) as response: data = response.read(MAX_DOCUMENT + 1)
+        with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as response: data = response.read(MAX_DOCUMENT + 1)
         if len(data) > MAX_DOCUMENT: raise ValueError('Signed patch document is too large')
         strict_json(data)
         incoming = work / 'incoming.json'; incoming.write_bytes(data)
