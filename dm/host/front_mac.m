@@ -4,7 +4,7 @@
 // Cheats (hle_cheats.c): the Cheats menu's rows toggle, reload (⌘R) and open the cheats folder; its first item "Show Cheats
 // Window" (⌘⇧C, or DM_CHEATS_WINDOW=1 at launch) opens a Cheats panel beside the game: sections, search, the master switch,
 // safe mode, values, details and the import of cheat files (see the code below).
-// Key map (Nintendo layout): WASD left stick, arrow keys D-pad (with Shift held: the right stick, for the camera), J=A K=B U=X I=Y, Q=L E=R, Z=ZL C=ZR, F=press left stick G=press right stick, Return=+ Tab=−, Space=shake the controller;
+// Key map (Nintendo layout; keys by position, named here as on a US keyboard: Controls › Keyboard Keys names them as this Mac prints them, key_labels_mac.h): WASD left stick, arrow keys D-pad (with Shift held: the right stick, for the camera), J=A K=B U=X I=Y, Q=L E=R, Z=ZL C=ZR, F=press left stick G=press right stick, Return=+ Tab=−, Space=shake the controller;
 // DM_KEYMAP moves a function to another key (the right stick too), DM_PAD_MAP changes what a controller's buttons send (input_map.h).
 // Controllers: face buttons as on the iPhone, by position (right A, bottom B, top X, left Y) or on a Nintendo pad by its labels (pad_apple.h), shoulders L R, triggers ZL ZR, Menu + Options −, both sticks and their presses.
 // Each controller is a player of its own (local co-op): the first one connected is player 1, together with the keyboard, the next player 2, and so on up to 8 (pad_slots.h);
@@ -23,6 +23,8 @@
 #include "hle.h"
 #include "pad_slots.h"
 #include "input_map.h"
+#include "window_size.h"
+#include "key_labels_mac.h"
 #include "haptics_apple.h"
 #include "motion_apple.h"
 #include "motion_pro_mac.h"
@@ -1666,8 +1668,83 @@ void front_picture_shape(int w, int h) { if (w > 0 && h > 0) g_picture_aspect = 
 
 // AppKit reports a refused fullscreen request only to the window delegate (there is no notification for it)
 static void (^g_fs_failed)(void);
+// Window sizes (window_size.h): the Window menu's 1x, 1.5x, 2x and Fill Screen, and a size dragged by hand, kept per game in the overlay's store under
+// "game-<ID>-window-size" with the DM_WINDOW_SIZE they replaced (ws_start). Main thread only
+static NSUserDefaults *g_ws_store; static NSString *g_ws_key; static int g_ws_remember = 1; static const char *g_ws_env;
+static const NSWindowStyleMask k_ws_style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+// The content size the screen's visible area holds (menu bar, Dock and title bar left out); 0 x 0 without a screen
+static void ws_area(NSScreen *scr, double *aw, double *ah) {
+    scr = scr ?: NSScreen.mainScreen;
+    if (!scr) { *aw = *ah = 0; return; }
+    NSRect c = [NSWindow contentRectForFrameRect:scr.visibleFrame styleMask:k_ws_style];
+    *aw = c.size.width; *ah = c.size.height;
+}
+static void ws_keep(ws_choice c) {
+    if (!g_ws_remember || !g_ws_store || !g_ws_key) return;
+    char t[32]; ws_format(c, t, sizeof t);
+    [g_ws_store setObject:@{@"size":@(t), @"env":@(g_ws_env ? g_ws_env : "")} forKey:g_ws_key];
+}
+// Resizes the window to a choice, around its centre and inside the screen's visible area; not in fullscreen
+static void ws_apply(NSWindow *w, ws_choice c) {
+    if (!w || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
+    double aw, ah, cw, ch; ws_area(w.screen, &aw, &ah); ws_size(c, aw, ah, &cw, &ch);
+    NSRect old = w.frame, want = [w frameRectForContentRect:NSMakeRect(0, 0, cw, ch)], area = (w.screen ?: NSScreen.mainScreen).visibleFrame;
+    want.origin.x = NSMidX(old) - want.size.width / 2; want.origin.y = NSMidY(old) - want.size.height / 2;
+    if (!NSIsEmptyRect(area)) {
+        want.origin.x = fmax(NSMinX(area), fmin(want.origin.x, NSMaxX(area) - want.size.width));
+        want.origin.y = fmax(NSMinY(area), fmin(want.origin.y, NSMaxY(area) - want.size.height));
+    }
+    [w setFrame:want display:YES animate:!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion];
+    ws_keep(c);
+    char t[32]; ws_format(c, t, sizeof t);
+    LOG("front end: window size %s (%.0fx%.0f points)", t, cw, ch);
+}
+static ws_choice ws_current(NSWindow *w) {
+    double aw, ah; ws_area(w.screen, &aw, &ah);
+    NSSize s = [w contentRectForFrameRect:w.frame].size;
+    return ws_from_size(s.width, s.height, aw, ah);
+}
+// The Window menu's size items: tag = ws_kind; ticked on the current size, off in fullscreen
+@interface DmWindowSizeMenu : NSObject @end
+@implementation DmWindowSizeMenu
+- (void)pick:(NSMenuItem *)it { ws_apply(g_win, (ws_choice){(ws_kind)it.tag, 0, 0}); }
+- (BOOL)validateMenuItem:(NSMenuItem *)it {
+    BOOL full = g_win && (g_win.styleMask & NSWindowStyleMaskFullScreen);
+    it.state = !full && g_win && ws_current(g_win).kind == (ws_kind)it.tag ? NSControlStateValueOn : NSControlStateValueOff;
+    return g_win && !full;
+}
+@end
+// Controls › Keyboard Keys: the keyboard's buttons, named as this Mac's layout prints its keys (key_labels_mac.h), for the map in use (DM_KEYMAP included)
+static void keys_help_text(int fr, char *layout, size_t ln, char *help, size_t hn) {
+    TISInputSourceRef src; const void *uchr = kl_current(&src);
+    kl_layout_name(src, layout, ln); kl_help(&g_keys, uchr, fr, help, hn); kl_release(src);
+}
+@interface DmKeysHelp : NSObject @end
+@implementation DmKeysHelp
+- (void)show:(id)sender {
+    (void)sender;
+    int fr = [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"];
+    char layout[128], help[1024]; keys_help_text(fr, layout, sizeof layout, help, sizeof help);
+    NSAlert *a = [NSAlert new];
+    a.messageText = layout[0] ? [NSString stringWithFormat:fr ? @"Touches du clavier (%s)" : @"Keyboard keys (%s)", layout] : (fr ? @"Touches du clavier" : @"Keyboard keys");
+    a.informativeText = @(help);
+    [a addButtonWithTitle:@"OK"];
+    int was = g_text_box;   // the software keyboard's box can open inside this modal loop (front_text_input runs on the main thread): leave its flag as it finds it
+    g_text_box = 1; input_release();   // a dialog over the game is not a focus change the game should see (as the software keyboard's box)
+    [a runModal];
+    g_text_box = was;
+    [g_win makeKeyAndOrderFront:nil];
+}
+@end
+
 @interface DmWinDelegate : NSObject <NSWindowDelegate> @end
 @implementation DmWinDelegate
+- (void)windowDidEndLiveResize:(NSNotification *)n {   // a size dragged by hand is kept like a menu pick
+    NSWindow *w = n.object;
+    if (!w || (w.styleMask & NSWindowStyleMaskFullScreen)) return;
+    ws_choice c = ws_current(w); ws_keep(c);
+    char t[32]; ws_format(c, t, sizeof t); LOG("front end: window resized to %s", t);
+}
 - (void)windowDidFailToEnterFullScreen:(NSWindow *)w {
     (void)w; g_bg_fs_transition = 0;
     hq_display_finished(NO);
@@ -2567,9 +2644,25 @@ void front_run(void (*guest)(void)) {
         if (!screen && screen_uuid && *screen_uuid)
             LOG("front end: DM_SCREEN unavailable, using the main screen");
         screen = screen ?: NSScreen.mainScreen;
-        NSRect r = NSMakeRect(0, 0, 1280, 720);
+        // The starting size (window_size.h): the size kept for this game while DM_WINDOW_SIZE is still the value it was kept under, else DM_WINDOW_SIZE, else 1x
+        g_ws_store = [[NSUserDefaults alloc] initWithSuiteName:@"org.nxnative.overlay"];
+        g_ws_key = [NSString stringWithFormat:@"game-%s-window-size", DM_GAME_ID];
+        const char *remember = getenv("DM_WINDOW_REMEMBER"); g_ws_remember = !(remember && !strcmp(remember, "0"));
+        g_ws_env = getenv("DM_WINDOW_SIZE");
+        ws_choice env_choice;
+        if (g_ws_env && *g_ws_env && !ws_parse(g_ws_env, &env_choice)) LOG("[RED] DM_WINDOW_SIZE=%s is not 1x, 1.5x, 2x, fill or <W>x<H>: using 1x", g_ws_env);
+        id kept = [g_ws_store objectForKey:g_ws_key];
+        NSString *keptSize = [kept isKindOfClass:NSDictionary.class] && [kept[@"size"] isKindOfClass:NSString.class] ? kept[@"size"] : nil;
+        NSString *keptEnv = [kept isKindOfClass:NSDictionary.class] && [kept[@"env"] isKindOfClass:NSString.class] ? kept[@"env"] : nil;
+        int dropKept = 0;
+        ws_choice start = ws_start(g_ws_env, keptSize.UTF8String, keptEnv.UTF8String, g_ws_remember, &dropKept);
+        if (g_ws_remember && (dropKept || (kept && !keptSize))) [g_ws_store removeObjectForKey:g_ws_key];   // DM_WINDOW_REMEMBER=0 neither reads nor drops it
+        double areaW, areaH, startW, startH; ws_area(screen, &areaW, &areaH); ws_size(start, areaW, areaH, &startW, &startH);
+        { char t[32]; ws_format(start, t, sizeof t);
+          LOG("front end: window %s, %.0fx%.0f points (%s)", t, startW, startH, keptSize && !dropKept && g_ws_remember ? "kept for this game" : g_ws_env && *g_ws_env ? "DM_WINDOW_SIZE" : "default"); }
+        NSRect r = NSMakeRect(0, 0, startW, startH);
         NSWindow *win = [[NSWindow alloc] initWithContentRect:r
-                                                    styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable
+                                                    styleMask:k_ws_style
                                                       backing:NSBackingStoreBuffered defer:NO screen:screen];
         if (screen) {
             NSRect area = screen.visibleFrame, frame = win.frame;
@@ -2631,6 +2724,16 @@ void front_run(void (*guest)(void)) {
             dispatch_async(dispatch_get_main_queue(), ^{ [g_cheats_menu showPanel:nil]; });
         [[bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""] setSubmenu:wm];
         [wm addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"].keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand;
+        {   // Window sizes (window_size.h): ⌘1 to ⌘4 in menu order, kept per game
+            static DmWindowSizeMenu *wsm; wsm = [DmWindowSizeMenu new];
+            [wm addItem:[NSMenuItem separatorItem]];
+            NSString *const titles[] = {@"Actual Size (1×)", @"1.5×", @"Double Size (2×)", @"Fill Screen"};
+            const ws_kind kinds[] = {WS_1X, WS_1_5X, WS_2X, WS_FILL};
+            for (int i = 0; i < 4; i++) {
+                NSMenuItem *it = [wm addItemWithTitle:titles[i] action:@selector(pick:) keyEquivalent:[NSString stringWithFormat:@"%d", i + 1]];
+                it.tag = kinds[i]; it.target = wsm;
+            }
+        }
         {   // HDR (DmHdrMenu above): ⌃⌘H is free (⌘H hides the app, ⌥⌘H the others, ⌃⌘F is full screen)
             static DmHdrMenu *hdrm; hdrm = [DmHdrMenu new];
             NSMenu *hm = [[NSMenu alloc] initWithTitle:@"HDR"]; hm.delegate = hdrm;
@@ -2647,6 +2750,15 @@ void front_run(void (*guest)(void)) {
         stickMotion.target = v;
         stickMotion.keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagShift;
         stickMotion.state = dm_stick_motion_enabled() ? NSControlStateValueOn : NSControlStateValueOff;
+        {   // The keyboard's keys, named as this Mac's layout prints them (⌘/); the same names go to the log once
+            static DmKeysHelp *kh; kh = [DmKeysHelp new];
+            [controls addItem:[NSMenuItem separatorItem]];
+            NSMenuItem *keys = [controls addItemWithTitle:@"Keyboard Keys…" action:@selector(show:) keyEquivalent:@"/"];
+            keys.target = kh;
+            char layout[128], help[1024]; keys_help_text(0, layout, sizeof layout, help, sizeof help);
+            for (char *c = help; *c; c++) if (*c == '\n') *c = ';';
+            LOG("front end: keyboard layout %s: %s", layout[0] ? layout : "unknown", help);
+        }
         [[bar insertItemWithTitle:@"Controls" action:nil keyEquivalent:@"" atIndex:bar.numberOfItems - 1] setSubmenu:controls];
         NSApp.mainMenu = bar;
         static DmWinDelegate *wd; wd = [DmWinDelegate new]; win.delegate = wd;   // handle failed transitions even after entering fullscreen manually
