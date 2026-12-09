@@ -193,12 +193,16 @@ def expand(lib):
     os.rename(work, folder); os.unlink(image)
 
 
-def _app_entries(lib, skip_suffix):
-    skip = tuple(skip_suffix)
+def is_app_file(name, skip_suffix=()):
+    return (name.endswith(APP_SUFFIXES) and name not in APP_LEAVE_OUT
+            and not name.startswith('.') and '.tmp' not in name
+            and not name.endswith(tuple(skip_suffix) or ('\0',)))
+
+
+def _app_entries(lib, skip_suffix):   # the library's entries an app carries (is_app_file), from the image index or the folder
     with romfs.scandir(view(lib)) as entries:
         for e in entries:
-            n = e.name
-            if n.endswith(APP_SUFFIXES) and n not in APP_LEAVE_OUT and not n.startswith('.') and '.tmp' not in n and not n.endswith(skip):
+            if is_app_file(e.name, skip_suffix):
                 yield e
 
 
@@ -214,6 +218,12 @@ def subset_size(lib, skip_suffix=()):
     for _, size in entries:
         off += -off % ALIGN + size
     return off + romfs.ENT.size * (1 + len(entries)) + sum(len(name) for name, _ in entries)
+
+
+def has_app_library(lib, skip_suffix=()):
+    """Whether lib holds at least one app-eligible .metallib (including variant suffixes), stopping at the first match."""
+    with romfs.scandir(view(lib)) as entries:
+        return any(e.name.endswith('.metallib') and is_app_file(e.name, skip_suffix) for e in entries)
 
 
 def subset(lib, dst, skip_suffix=()):   # → the number of files in the image dst

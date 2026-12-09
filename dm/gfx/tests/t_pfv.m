@@ -97,7 +97,8 @@ static int rt_view_slots_share(void) {
     mtl_sub_begin();
     rt_view_upgrade_all(0);
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
-    attach(pd.colorAttachments[0], &a, NULL, 0, 1); attach(pd.colorAttachments[1], &b, &v, 1, 1);
+    attach(pd.colorAttachments[0], &a, NULL, 0, 1);
+    attach(pd.colorAttachments[1], &b, &v, 1, 1);
     if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     id<MTLTexture> nw = serial_get(a.serial);
     failed += nw == old || serial_get(b.serial) != nw;            // both serials moved to the upgraded texture
