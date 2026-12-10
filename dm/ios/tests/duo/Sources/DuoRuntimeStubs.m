@@ -117,6 +117,8 @@ bool dm_show_launcher(void *viewController, void (*done)(void)) { (void)viewCont
 
 uint64_t g_t0_ns;
 uint64_t now_ns(void) { return 1; }
+uint64_t dm_gfx_capture_next(void (*cb)(void *cgimage, void *ctx), void *ctx) { if (cb) cb(NULL, ctx); return 0; }
+void dm_gfx_capture_cancel(uint64_t id) { (void)id; }
 uint64_t mtl_present_count(void) { return 0; }
 void mtl_present_edr(float potential, float live) { (void)potential; (void)live; }
 __thread _Atomic int dm_host_work;
@@ -135,3 +137,4 @@ bool front_ios_hud_enabled_from_saved_choice(void) { return false; }
 void dm_cloud_saves_env(void) {}
 int save_sync_flush(int timeout_ms) { (void)timeout_ms; return 1; }
 int front_web_touch(void) { return 0; }
+void dm_session_events_end_boot_failed(void) {}

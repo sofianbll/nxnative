@@ -8,7 +8,7 @@
   4-byte offsets, up to "EEOF"). Offsets count the 0x100-byte NSO header, as above.
 
 patch_nso.py applies the files whose build ID is the module's (the first 16 bytes compared, as a shorter ID in a file name is the start of the full one) before it
-rewrites, so the rewriter handles a mod's code as the game's own (DM_EXEFS_PATCHES). scripts/build_ipa_from_nsp.py --mods collects the files from mod folders.
+rewrites, so the rewriter handles a mod's code as the game's own (DM_CODE_MODS). scripts/build_ipa_from_nsp.py --mods collects the files from mod folders.
 """
 import os
 import re
