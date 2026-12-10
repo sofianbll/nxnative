@@ -697,7 +697,6 @@ static void input_sync(int key, int miniaturized, int modal) {
 static void input_leave(int key, int off, int modal) {
     input_sync(key, off, modal);
     hq_close();   // the overlay or the hold indicator, if one is up: the Games app the system opens for Home takes the focus too
-    if (g_in.pad_on) pads_reread();   // DM_PAD_BACKGROUND: what an overlay held back
     [NSCursor setHiddenUntilMouseMoves:NO];
     display_awake(0);
 }
@@ -1406,7 +1405,9 @@ static void hq_poll(void) {
     static int busy;
     static unsigned held;
     static double heldSince, repeatAt;
-    if (g_hq.disabled || !g_win || !g_in.kbd_on || busy || cp_blocks_input(g_cp.phase)) return;
+    // without the focus only DM_PAD_BACKGROUND's controllers count, and they only finish closing the overlay the focus took away
+    if (!g_in.kbd_on && !(g_in.pad_on && g_hq.phase == HQ_SETTLE)) return;
+    if (g_hq.disabled || !g_win || busy || cp_blocks_input(g_cp.phase)) return;
     busy = 1;
     int player, tap;
     unsigned buttons = hq_buttons(&player);
