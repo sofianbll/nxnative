@@ -4,7 +4,7 @@
 
 static inline int dm_env_private(const char *key) {
     static const char *const start[] = {"DM_KBD", "DM_NICK", "DM_USER_", "DM_NEXTENDO_", "DM_NET_DISCOVERY_PEER", "DM_SW2_HOST"};
-    static const char *const part[] = {"TOKEN", "SECRET", "PASS", "AUTH", "MAIL"};
+    static const char *const part[] = {"TOKEN", "SECRET", "PASSWORD", "MAIL"};
     for (size_t i = 0; i < sizeof start / sizeof *start; i++) if (!strncmp(key, start[i], strlen(start[i]))) return 1;
     for (size_t i = 0; i < sizeof part / sizeof *part; i++) if (strstr(key, part[i])) return 1;
     return 0;

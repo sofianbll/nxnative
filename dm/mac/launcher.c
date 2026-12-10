@@ -276,7 +276,7 @@ int main(int argc, char **argv) {
     mkdirs(save); mkdirs(temp); mkdirs(logs);
     rename(log, prev);
     int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); setvbuf(stdout, NULL, _IOLBF, 0); }
+    if (fd >= 0) { fchmod(fd, 0600); dup2(fd, 1); dup2(fd, 2); close(fd); setvbuf(stdout, NULL, _IOLBF, 0); }
     fprintf(stderr, "launcher: %s (%s), host %s\n", name, id, host);
     dm_mac_record_launch_keys();   // the settings the launch environment already set: fixed across env files and launcher defaults
     snprintf(p, sizeof p, "%s/env.txt", sup); env_file(p);

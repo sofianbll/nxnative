@@ -140,7 +140,7 @@ int main(void) {
         CHECK(!strstr(g_log, "Secret"), "the text is in the log (way %d): %s", way, g_log);
         CHECK(way == 1 ? r == 0x29F : r == 0 && !strcmp((char *)sbuf, "TypedSecret"), "the game still gets the text (way %d)", way);
     }
-    void (*ikb_init)(void *, void *) = hook("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv");
+    unsigned (*ikb_init)(void *, void *) = hook("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv");
     void (*ikb_enter)(void *, void (*)(const uint16_t *)) = hook("_ZN2nn5swkbd14InlineKeyboard23SetDecidedEnterCallbackEPFvPKNS0_15DecidedEnterArgEE");
     void (*ikb_appear)(void *, const void *) = hook("_ZN2nn5swkbd14InlineKeyboard6AppearERKNS0_9AppearArgE");
     int (*ikb_calc)(void *) = hook("_ZN2nn5swkbd14InlineKeyboard4CalcEv");
