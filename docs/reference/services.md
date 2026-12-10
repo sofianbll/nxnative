@@ -1465,7 +1465,8 @@ Most service calls can be found before they crash, before the first boot or the 
 
 - **Symptom:** the game ends right after `nnMain`, with a crash in its own cleanup on an object it had not created yet (DRAGON QUEST BUILDERS 2: `CRASH sig=11 addr=0x60db0` at `main+0x2676c8`, x0 = 0, the callers `main+0x85210` and `main+0x7fabf8`). No red line.
 - **Cause:** `ssl::Context::Create` failed in the host's offline stubs. A context is a session of the console's own ssl service, so it succeeds on Horizon with no network; only a connection needs one. The game's online library treats the failure as fatal, and its startup (`main+0x84a60`) returns false.
-- **Fix:** `Context::Create` and `Context::Destroy` succeed and connect to nothing (`hle_net.c`). `Connection::Create` and the rest still fail, as they do with no network.
+- **Fix:** offline, `Context::Create` and `Context::Destroy` succeed and connect to nothing (`hle_ssl_apple.m` `dm_ssl_context_create`, `dm_ssl_context_destroy`). `Connection::Create` and the rest still fail, as they do with no network. The TLS service of the network modes had taken the fix away until 2026-12-10.
+- **Check:** `make -C dm/host/tests GAME=<id> ssl` (`t_ssl` `offline_contexts`).
 - **Found on:** [DRAGON QUEST BUILDERS 2](../../dm/games/010042000A986000/README.md) (SDK 5.4.0). 53 of 82 games surveyed import the call.
 
 ### `EventFd` needs no network

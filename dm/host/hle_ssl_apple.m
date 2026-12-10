@@ -149,7 +149,10 @@ uint32_t dm_ssl_finalize(void) { @autoreleasepool {
     return 0;
 } }
 uint32_t dm_ssl_context_create(void *object, unsigned version) { @autoreleasepool {
-    if (!object) return DM_SSL_BAD_POINTER; if (!enabled()) return DM_SSL_FAIL;
+    if (!object) return DM_SSL_BAD_POINTER;
+    // A context is a session of the console's own ssl service, so Create works with no network: only a connection needs one. DRAGON QUEST BUILDERS 2 ends its startup when Create fails
+    // (main+0x861260). Offline it is kept nowhere, so whatever would use it (ImportServerPki, Connection::Create, ...) fails as it does with no context
+    if (!enabled()) return 0;
     unsigned protocols = version & 0xff; if (!(protocols & (1 | 8 | 16 | 32)) || (protocols & ~(1u | 8u | 16u | 32u | 64u))) return DM_SSL_FAIL;
     DmTlsContext *c = [DmTlsContext new]; if (!c) return DM_SSL_FAIL; c.version = version; c.lock = [NSLock new]; c.anchors = [NSMutableDictionary new];
     pthread_once(&once, initialize_registry); pthread_mutex_lock(&registry);
@@ -159,7 +162,7 @@ uint32_t dm_ssl_context_create(void *object, unsigned version) { @autoreleasepoo
 uint32_t dm_ssl_context_destroy(void *object) { @autoreleasepool {
     if (!object) return DM_SSL_BAD_POINTER;
     pthread_once(&once, initialize_registry); pthread_mutex_lock(&registry); DmTlsContext *c = contexts[key(object)];
-    if (!c) { pthread_mutex_unlock(&registry); return DM_SSL_FAIL; }
+    if (!c) { pthread_mutex_unlock(&registry); return enabled() ? DM_SSL_FAIL : 0; }   // an offline context is kept nowhere (dm_ssl_context_create)
     for (DmTlsConnection *connection in connections.allValues) if (connection.context == c) { pthread_mutex_unlock(&registry); return DM_SSL_FAIL; }
     [contexts removeObjectForKey:key(object)]; pthread_mutex_unlock(&registry); return 0;
 } }

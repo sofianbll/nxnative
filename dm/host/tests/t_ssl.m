@@ -342,6 +342,29 @@ static int check_real_store(const char *directory) {
     }
     printf("real firmware certificate store: %u entries, %u trusted; %d checks, %d failures\n", count, trusted_count, checks, failures); free(bytes); return failures ? 1 : 0;
 }
+// Offline, a context is created and destroyed as on a console with no network (DRAGON QUEST BUILDERS 2 ends its startup when Create fails), and leads to no TLS session
+static void offline_contexts(void) {
+    typedef uint32_t (*GetId)(void *, uint64_t *);
+    const char *create_names[] = {"_ZN2nn3ssl7Context6CreateENS1_10SslVersionE", "nnsslContextCreate"}, *destroy_names[] = {"_ZN2nn3ssl7Context7DestroyEv", "nnsslContextDestroy"};
+    const char *connect_names[] = {"_ZN2nn3ssl10Connection6CreateEPNS0_7ContextE", "nnsslConnectionCreate"};
+    unsigned versions[] = {1, 32, 64};   // automatic, TLS 1.2, and TLS 1.3 alone, which the TLS service itself refuses
+    for (int api = 0; api < 2; api++) for (int v = 0; v < 3; v++) {
+        uint64_t id = 1;
+        CHECK(H(ContextCreate, create_names[api])(context_key, versions[v]) == 0, "an offline context is created");
+        CHECK(H(ContextCreate, create_names[api])(NULL, versions[v]) == DM_SSL_BAD_POINTER, "but not at a null pointer");
+        CHECK(H(GetId, "nnsslContextGetContextId")(context_key, &id) == 0 && id == 0, "it is no TLS session");
+        CHECK(H(uint32_t (*)(void *, uint64_t *, const void *, unsigned, int), "_ZN2nn3ssl7Context15ImportServerPkiEPmPKcjNS0_17CertificateFormatE")(context_key, &id, caPem.bytes, (unsigned)caPem.length, 1) != 0 &&
+              H(uint32_t (*)(void *, uint64_t *, int), "_ZN2nn3ssl7Context19RegisterInternalPkiEPmNS1_11InternalPkiE")(context_key, &id, 1) != 0, "it takes no certificate");
+        for (int c = 0; c < 2; c++) CHECK(H(ConnectionCreate, connect_names[c])(connection_key, context_key) != 0, "it makes no connection");
+        CHECK(H(ObjectCall, "nnsslConnectionDoHandshake")(connection_key) != 0, "nothing is reached");
+        CHECK(H(ObjectCall, destroy_names[api])(context_key) == 0, "it is destroyed");
+    }
+    setenv("DM_NETWORK", "lan", 1);
+    CHECK(H(ConnectionCreate, "nnsslConnectionCreate")(connection_key, context_key) != 0 && H(ObjectCall, "nnsslContextDestroy")(context_key) != 0, "nothing of it is left for a network mode");
+    CHECK(H(ContextCreate, "nnsslContextCreate")(context_key, 32) == 0, "a context in a network mode"); setenv("DM_NETWORK", "offline", 1);
+    CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) == 0, "destroyed once the network is off"); setenv("DM_NETWORK", "lan", 1);
+    CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) != 0, "and gone");
+}
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc == 3 && !strcmp(argv[1], "--certstore")) return check_real_store(argv[2]);
     if (argc != 6) return 2;
@@ -352,7 +375,8 @@ int main(int argc, char **argv) { @autoreleasepool {
     systemRoot = [NSString stringWithUTF8String:argv[5]];
     CHECK(caPem.length && caDer.length && clientPki.length && port, "ephemeral TLS test fixtures loaded");
     setenv("DM_NETWORK", "offline", 1);
-    CHECK(H(uint32_t (*)(void), "nnsslInitialize")() == 0 && H(ContextCreate, "nnsslContextCreate")(context_key, 32) != 0, "offline SSL initialization compatibility without a fake TLS session");
+    CHECK(H(uint32_t (*)(void), "nnsslInitialize")() == 0, "offline SSL initialization");
+    offline_contexts();
     setenv("DM_NETWORK", "lan", 1);
     CHECK(H(ContextCreate, "nnsslContextCreate")(context_key, 64) != 0, "TLS1.3-only request is not silently downgraded");
     identifier_lifecycle();
