@@ -252,6 +252,7 @@ for path in filter(None, os.environ.get('DM_CODE_MODS', '').split(':')):
     if not exefs_mods.matches(bid, BUILD_ID): continue
     for off, nb in entries:
         if off + len(nb) > len(IMG): sys.exit(f'[RED] mod code patch {path}: {off:#x}+{len(nb)} lies outside {NAME} ({len(IMG):#x} bytes)')
+        check_exefs_conflict(off, len(nb), f'switchable mod {path}')
         hit = next(((a, b) for a, b in cut_spans if off < b and a < off + len(nb)), None)
         if hit: sys.exit(f'[RED] mod code patch {path}: {off:#x}+{len(nb)} overlaps the registered cut at {hit[0]:#x} of {NAME}, which the host needs')
         other = next((mod_owner[k] for k in range(off, off + len(nb)) if mod_owner.get(k, path) != path), None)

@@ -1192,7 +1192,7 @@ static void store_lock_init(void) {
 // A session that owns a store leaves its mark in the lock file: 16 random bytes, so a launcher can tell whether another session has played the save since its host
 // (save_sync_after_host). A failed write leaves the old mark, or none
 enum { SS_MARK = 16 };
-static void store_leave_mark(int fd) { uint8_t m[SS_MARK]; arc4random_buf(m, sizeof m); if (pwrite(fd, m, sizeof m, 0) != sizeof m) ftruncate(fd, 0); }
+static void store_leave_mark(int fd) { uint8_t m[SS_MARK]; arc4random_buf(m, sizeof m); ftruncate(fd, pwrite(fd, m, sizeof m, 0) == sizeof m ? SS_MARK : 0); }
 static int store_mark(const char *base, uint8_t out[SS_MARK]) {
     size_t len = strlen(base); while (len > 1 && base[len - 1] == '/') len--;
     char lp[PATH_MAX];
@@ -1201,6 +1201,19 @@ static int store_mark(const char *base, uint8_t out[SS_MARK]) {
     if (fd < 0) return -1;
     ssize_t n = pread(fd, out, SS_MARK, 0); close(fd);
     return n == SS_MARK ? 0 : -1;
+}
+// The post-exit send holds the store for at most SS_EXIT_MS, so a game started again meanwhile waits for it instead of being refused. A byte after the mark says the holder
+// is that send and not another game (set: 1 or 0 sets or clears it, -1 only asks); the next session's mark clears one left by a launcher that died
+static int store_sending(const char *base, int set) {
+    size_t len = strlen(base); while (len > 1 && base[len - 1] == '/') len--;
+    char lp[PATH_MAX]; struct stat st;
+    if (snprintf(lp, sizeof lp, "%.*s.lock", (int)len, base) >= (int)sizeof lp) return 0;
+    int fd = open(lp, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return 0;
+    if (set >= 0) ftruncate(fd, SS_MARK + set);
+    int on = !fstat(fd, &st) && st.st_size > SS_MARK;
+    close(fd);
+    return on;
 }
 
 static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *token_out) {
@@ -1265,7 +1278,19 @@ static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *t
     return SS_LOCK_OK;
 }
 
-int save_store_acquire(const char *base) { return store_lock_acquire_impl(base, 1, NULL); }
+int save_store_acquire(const char *base) {
+    int said = 0, again = 2;   // again: the send may have just begun or ended
+    for (uint64_t until = monotonic_deadline(SS_EXIT_MS + 2000);;) {
+        int r = store_lock_acquire_impl(base, 1, NULL), e = errno;
+        if (r == SS_LOCK_BUSY && monotonic_deadline(0) < until && (store_sending(base, -1) ? (again = 2) : again-- > 0)) {
+            if (again == 2 && !said) { said = 1; SLOG("save %s: waiting for the last session's copy to finish sending", base); }
+            usleep(50 * 1000);
+            continue;
+        }
+        errno = e;
+        return r;
+    }
+}
 
 int save_store_acquire_temp(const char *base, uint64_t *token_out) {
     if (!token_out) { errno = EINVAL; return SS_LOCK_ERR; }
@@ -1557,7 +1582,9 @@ static int after_exit(const char *save, const char *title, const uint8_t *mark) 
     if (choice == CH_OFFLINE) { SLOG("the player chose to play without the cloud's save: not sent after exit"); goto out; }
     // Only the host can confirm publication on this one-shot path. The old base is not a receipt.
     if (choice == CH_LOCAL && !*chosen) goto out;
+    store_sending(dd, 1);
     ok = send_save(dd, title, cloud, 0);
+    store_sending(dd, 0);
 out:
     save_store_release(tok);
     return ok;

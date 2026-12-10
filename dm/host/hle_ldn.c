@@ -430,7 +430,7 @@ static int ldn_enabled(void) { const char *m = getenv("DM_NETWORK"); return m &&
 HLE_FORCE_WAIT("_ZN2nn3ldn10InitializeEv", "native ldn_mitm control transport", Result, h_ldn_Init, void) { LDN_WRITE();
     if (!ldn_enabled()) return ldn_hook_result("InitDisabled", LDN_ERROR(22)); if (g_ldn) return ldn_hook_result("InitExisting",0);
     dm_ldn_transport t = {.port=11452, .discovery_port=11452, .scan_ms=1000, .connect_ms=4000, .publish_members=1};
-    dm_net_log_adapters();
+    dm_net_log_adapters(); dm_net_lan_start();
     if (dm_net_ipconfig(&t.address, &t.mask, NULL, NULL, NULL)) return LDN_ERROR(16);
     t.discovery = t.address | ~t.mask; dm_net_discovery_plan plan;
     // Over a VPN only a joiner searches, and Scan reports what it lacks (a host's address on a /32 VPN): a host must still start

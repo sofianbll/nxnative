@@ -121,10 +121,10 @@ dm_net_mode_t dm_net_mode(void) {
 int dm_net_enabled(void) { return dm_net_mode() != DM_NET_OFFLINE; }
 void dm_net_set_multicast_allowed(int allowed) { atomic_store(&g_net_multicast_allowed, !!allowed); }
 int dm_net_multicast_allowed(void) { return atomic_load(&g_net_multicast_allowed); }
-// LAN discovery (lan_discovery.m, opt-in), set once at startup: its start, at the game's first socket, and the addresses it knows
+// LAN discovery (lan_discovery.m, opt-in), set once at startup: its start, at the game's first socket or local wireless session, and the addresses it knows
 static void (*g_lan_start)(void); static size_t (*g_lan_peers)(uint32_t *, size_t);
 void dm_net_set_lan_discovery(void (*start)(void), size_t (*peers)(uint32_t *out, size_t capacity)) { g_lan_start = start; g_lan_peers = peers; }
-static void net_lan_start(void) {
+void dm_net_lan_start(void) {
     static atomic_int started;
     if (g_lan_start && !atomic_exchange(&started, 1)) g_lan_start();
 }
@@ -350,7 +350,7 @@ int dm_net_socket(int family, int type, int protocol) {
     if (flags & ~0x20000000u) return net_error(22);
     if (base != 1 && base != 2) return net_error(94);
     if (protocol && protocol != (base == 1 ? 6 : 17)) return net_error(93);
-    net_lan_start();
+    dm_net_lan_start();
     int fd = socket(AF_INET, base == 1 ? SOCK_STREAM : SOCK_DGRAM, protocol), err = errno;
     int result = fd < 0 ? net_error(net_errno(err)) : net_register(fd, base, !!flags);
     net_trace("socket", result, result); return result;

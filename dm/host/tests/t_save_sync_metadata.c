@@ -689,6 +689,30 @@ static void mac_exit_cases(const char *folder) {
         CHECK(!ss_read(cf, NULL, &theirs) && (!!strcmp(base.hash, theirs.hash) == (mode != 1)), "only a session no other followed is sent");
         CHECK(is(a, mode == 1 ? "B's progress, kept off the cloud" : "A's progress"), "nothing is lost on this device");
     }
+    // A game started again while the last one's launcher still sends waits for the send; one started beside another game is refused at once
+    name = "a game started while the store is held";
+    for (int sending = 0; sending < 2; sending++) {
+        int go[2], st; char c; if (pipe(go)) abort();
+        pid_t holder = fork(); if (holder < 0) abort();
+        if (!holder) {
+            uint64_t t; if (save_store_acquire_temp(save, &t)) _exit(5);
+            if (sending) store_sending(save, 1);
+            if (write(go[1], "x", 1) != 1) _exit(6);
+            usleep(sending ? 600 * 1000 : 1500 * 1000);
+            if (sending) store_sending(save, 0);
+            save_store_release(t); _exit(0);
+        }
+        if (read(go[0], &c, 1) != 1) abort();
+        pid_t pid = fork(); if (pid < 0) abort();
+        uint64_t start = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+        if (!pid) { uint8_t m[SS_MARK]; _exit(save_store_acquire(save) ? 9 : store_mark(save, m) || store_sending(save, -1) ? 8 : 0); }
+        if (waitpid(pid, &st, 0) != pid) abort();
+        uint64_t took = (clock_gettime_nsec_np(CLOCK_MONOTONIC) - start) / 1000000;
+        CHECK(WIFEXITED(st) && WEXITSTATUS(st) == (sending ? 0 : 9), sending ? "it waits for the send, then owns the save" : "it is refused");
+        CHECK(sending ? took >= 300 : took < 1000, sending ? "it waited" : "it did not wait");
+        if (waitpid(holder, &st, 0) != holder || !WIFEXITED(st) || WEXITSTATUS(st)) abort();
+        close(go[0]); close(go[1]);
+    }
     unsetenv("DM_SAVE_SYNC"); unsetenv("DM_SAVE_SYNC_CHOICE"); unsetenv(SS_EXIT_FD);
 }
 
