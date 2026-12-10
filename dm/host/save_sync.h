@@ -65,6 +65,7 @@ int save_sync_report(const char *save, const char *title, const char *folder, in
 // on recovery, backup staging cleanup, transactional .work/.new trees, or capacity records.
 // SS_LOCK_OK (0): store owned by this process; SS_LOCK_BUSY (1): another process holds it; SS_LOCK_ERR (-1): I/O or path error (errno set).
 enum { SS_LOCK_ERR = -1, SS_LOCK_OK = 0, SS_LOCK_BUSY = 1 };
+// Both acquires wait, at most SS_EXIT_MS + 2 s, while the holder is a launcher sending the last session's save to the cloud; any other holder is busy at once.
 // Acquire persistent ownership for this process (reuses existing same-process ownership; OS releases on exit, crash, or execve via O_CLOEXEC).
 int save_store_acquire(const char *base);
 // Acquire temporary ownership when not already persistently owned by this process: returns SS_LOCK_OK and stores a release token in *token_out
