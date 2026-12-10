@@ -6,7 +6,8 @@
 
 enum { DM_SSL_OK = 0, DM_SSL_FAIL = 0x2a2, DM_SSL_BAD_POINTER = 0xe27b,
        DM_SSL_NO_SOCKET = 0xce7b, DM_SSL_BAD_SOCKET = 0xd47b,
-       DM_SSL_WOULD_BLOCK = 0x1987b, DM_SSL_TIMEOUT = 0x19a7b };
+       DM_SSL_WOULD_BLOCK = 0x1987b, DM_SSL_TIMEOUT = 0x19a7b,
+       DM_SSL_NOT_INITIALIZED = 0xca7b, DM_SSL_ALREADY_INITIALIZED = 0x1927b };
 typedef bool (*dm_ssl_peer_policy_provider)(const char *guest_host, char *tls_host, size_t host_cap,
                                            const uint8_t **ca_der, size_t *ca_size);
 // Set before guest startup. A provider returns true only for its explicit host whitelist;

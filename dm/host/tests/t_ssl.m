@@ -365,6 +365,25 @@ static void offline_contexts(void) {
     CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) == 0, "destroyed once the network is off"); setenv("DM_NETWORK", "lan", 1);
     CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) != 0, "and gone");
 }
+// The SDK counts initialization references, shared by the C and C++ calls (Shadow Generations releases them all before it initializes again)
+static void initialization_references(void) {
+    uint32_t (*init[])(void) = {H(uint32_t (*)(void), "nnsslInitialize"), H(uint32_t (*)(void), "_ZN2nn3ssl10InitializeEv")};
+    uint32_t (*init_limit[])(unsigned) = {H(uint32_t (*)(unsigned), "nnsslInitializeWithConcurrencyLimit"), H(uint32_t (*)(unsigned), "_ZN2nn3ssl10InitializeEj")};
+    uint32_t (*fin[])(void) = {H(uint32_t (*)(void), "nnsslFinalize"), H(uint32_t (*)(void), "_ZN2nn3ssl8FinalizeEv")};
+    const char *modes[] = {"offline", "lan", "nextendo"};
+    for (int m = 0; m < 3; m++) {
+        setenv("DM_NETWORK", modes[m], 1);
+        CHECK(fin[1]() == 0xca7b, "Finalize before any Initialize");
+        CHECK(init_limit[0](9) && fin[0]() == 0xca7b, "a refused Initialize takes no reference");
+        CHECK(init[0]() == 0 && init[1]() == 0x1927b && init_limit[0](2) == 0x1927b && init_limit[1](2) == 0x1927b, "a repeated Initialize takes a reference and says so");
+        CHECK(!fin[0]() && !fin[1]() && !fin[1]() && !fin[0](), "Finalize releases each reference");
+        CHECK(fin[0]() == 0xca7b && fin[1]() == 0xca7b, "Finalize once every reference is released");
+    }
+    uint64_t live = 0;
+    CHECK(init[1]() == 0 && init[0]() == 0x1927b && H(ContextCreate, "nnsslContextCreate")(context_key, 32) == 0, "Initialize again, then a context");
+    CHECK(!fin[1]() && !H(uint32_t (*)(void *, uint64_t *), "nnsslContextGetContextId")(context_key, &live) && live, "a context outlives a reference that is not the last");
+    CHECK(!fin[0]() && !H(uint32_t (*)(void *, uint64_t *), "nnsslContextGetContextId")(context_key, &live) && !live, "the last reference ends it");
+}
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc == 3 && !strcmp(argv[1], "--certstore")) return check_real_store(argv[2]);
     if (argc != 6) return 2;
@@ -374,6 +393,7 @@ int main(int argc, char **argv) { @autoreleasepool {
     clientPki = [NSData dataWithContentsOfFile:pkiPath];
     systemRoot = [NSString stringWithUTF8String:argv[5]];
     CHECK(caPem.length && caDer.length && clientPki.length && port, "ephemeral TLS test fixtures loaded");
+    initialization_references();
     setenv("DM_NETWORK", "offline", 1);
     CHECK(H(uint32_t (*)(void), "nnsslInitialize")() == 0, "offline SSL initialization");
     offline_contexts();

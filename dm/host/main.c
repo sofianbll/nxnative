@@ -5,6 +5,7 @@
 #include "nextendo_routes.h"
 #include "nextendo_social.h"
 #include "net_socket.h"
+#include "session_events.h"
 #include "../gfx/nvn/dmsh_chain.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdatomic.h>
@@ -127,6 +128,7 @@ static void host_preload(int argc, char **argv) {
         rlim_t was = rl.rlim_cur; rl.rlim_cur = rl.rlim_max < 4096 ? rl.rlim_max : 4096;
         if (setrlimit(RLIMIT_NOFILE, &rl)) LOG("open file limit %llu could not be raised", (unsigned long long)was);
     }
+    dm_session_events_init(NULL, DM_GAME_ID, 1);
     crash_install();
     {   // Which build this is: the commit the packer stamped into the app (DMCommit; a run outside an app has none), the shader chain the host loads, the profile
         CFBundleRef b = CFBundleGetMainBundle(); CFTypeRef c = b ? CFBundleGetValueForInfoDictionaryKey(b, CFSTR("DMCommit")) : NULL; char cs[64] = "not recorded";
@@ -199,6 +201,7 @@ int main(int argc, char **argv) {
         nextendo_or_offline();   // the iOS launcher picks the network after the loading began
     } else host_preload(argc, argv);
     { void dm_fps_state_apply(void); dm_fps_state_apply(); }   // frame rate and render scale into the frame step state page (loader.c): the iOS launcher sets them after the loading began
+    dm_session_events_start();
     front_run(guest_main);
     return 0;
 }
