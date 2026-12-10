@@ -1622,7 +1622,7 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `t_net_loopback` exercises the four-byte startup test, two-endpoint exchange, connected filtering, peek/truncation, nonblocking and timed receive, remote rejection, mixed EventFd readiness, and close/reuse during waits; `t_net_eventfd` retains the existing event-descriptor checks.
 - **Found on:** [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md) (update 1.0.12, SDK 9.3.0).
 
-### Finalizing an SSL library that is already uninitialized
+### Finalizing an offline SSL library that is already uninitialized
 
 - **Symptom:** Shadow Generations stops presenting before the title screen while audio keeps running. Its main thread repeats `nn::ssl::Finalize` at `main+0x12bf4e0` until the call returns a nonzero result.
 - **Cause:** the hooks always returned success. The SDK's `SslApiBase` counts initialization references. A repeated `Initialize` takes another reference and returns `0x1927b`. The public `Finalize` returns success for each released reference and `0xca7b` when there is none. The C wrappers call the C++ functions.
