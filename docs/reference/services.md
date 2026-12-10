@@ -1188,11 +1188,11 @@ Most service calls can be found before they crash, before the first boot or the 
 
 ### The software keyboard reads the SDK's work buffer
 
-- **Symptom:** `CRASH sig=11` in `swkbd_u16_to_u8` under `swkbd_show` when the player opens the world-name keyboard.
-- **Cause** — The host read the initial-text work-buffer pointer from `ShowKeyboardArg+0x4d0`. SDK 4.4.1 uses `+0x400`, as both `ShowKeyboard` (`sdk+0x1c9500`) and `SetInitialText` (`sdk+0x1c9df0`) show. In the crash the host added the correct text offset `0x14` to an unrelated word from beyond the old argument.
-- **Fix** — `hle_swkbd.c` reads the SDK 3–5 work-buffer field when there is initial text. The layout also appears in SDK 3.5.3 (Manual Samuel) and 5.5.0 (Cuphead). SDK 6.5.0 (Fire Emblem: Three Houses) already uses `+0x4d0`.
-- **Found on** — [Minecraft: Nintendo Switch Edition](../../dm/games/01006BD001E06000/README.md).
-- **Check** — `t_swkbd` passes an SDK 4 argument with initial text and checks that the applet presents the text and returns UTF-16 when requested.
+- **Symptom:** `CRASH sig=11` in `swkbd_u16_to_u8` under `swkbd_show` when the player opens the world-name keyboard. On SDK 18 and later: the keyboard opens without the text the game set (`swkbd: title '…' initial '' limit …` while the game had called `SetInitialText`).
+- **Cause** — The host read the initial-text work-buffer pointer from `ShowKeyboardArg+0x4d0`, while `KeyboardConfig` grew across SDK versions and moved `ShowKeyboardArg.workBuf`: `+0x3e0` on SDK 1 (Rayman Legends 1.3.1), `+0x400` on SDK 3–5 (Manual Samuel 3.5.3, Mario Kart 8 Deluxe 4.4.0, Minecraft 4.4.1, OKAMI HD 4.5.0, Cuphead 5.5.0), `+0x4d0` on SDK 6–16 (Fire Emblem: Three Houses 6.5.0 through Super Mario Bros. Wonder 16.2.12), and `+0x518` on SDK 18–22 (LEGO Voyagers 18.3.2, Kirby and the Forgotten Land Switch 2 Edition 19.3.7, Pokémon Friends 19.3.11, LOLLIPOP CHAINSAW RePOP 20.5.17, Ocarina of Time Switch 2 22.2.8). Reading past an older struct dereferenced stack or heap garbage (`CRASH sig=11` on Minecraft); reading `+0x4d0` on SDK 18+ landed in bytes `MakePreset` cleared and dropped the initial text.
+- **Fix** — `loader.c` (`dm_sdk_swkbd_workbuf_offset`) decodes `ShowKeyboardArg.workBuf`'s byte offset directly from the mapped SDK's `nn::swkbd::SetInitialText` and `SetInitialTextUtf8` exports (requiring their `+0x3c0`/`+0x3c4` base register and `>= 0x3c8` 64-bit load offset to be unique and consistent; verified across 162 SDK binaries from 1.3.1 through 22.2.8). `hle_swkbd.c` uses that decoded offset first, falls back to the verified SDK-version table (`1 → +0x3e0`, `3–5 → +0x400`, `6–16 → +0x4d0`, `18+ → +0x518`) when no SDK module exposes it, and fails closed (logging `[RED]` and skipping initial text) on an unknown SDK (`0`) or unverified boundary (`2`, `17`) rather than reading past an older struct.
+- **Found on** — [Minecraft: Nintendo Switch Edition](../../dm/games/01006BD001E06000/README.md). SDK 18 and later: Pokémon Friends (`010008C01E742000`, SDK 19.3.11, a provisional profile; no game note in the repository) renaming the player, [#3546](https://github.com/seedds/nxnative/issues/3546).
+- **Check** — `t_symbols` exercises `dm_sdk_swkbd_workbuf_offset` across synthetic SDK 1/3–5/6–16/18+/future code and mismatch/ambiguity/bounds failures; `t_swkbd` checks the decoded offset, SDK 1/4/16/19 fallbacks, and fail-closed handling (with an exact-sized heap buffer under ASan) for SDK `0`, `2` and `17`.
 
 ### The inline keyboard as a resident library applet
 
@@ -1621,6 +1621,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Fix:** `hle_net.c` serves IPv4 UDP endpoints inside the process, with BSD sockaddr/flags/errors, local binding and ephemeral ports, datagram queues, connected send/receive, nonblocking calls and `Poll` / `Select`. The enum, plain-argument and C entry points share this service with EventFd. Queues are bounded; close wakes blocked readers and pollers, and descriptor generations prevent waits from attaching to a reused slot. Remote traffic and name resolution remain unavailable. No game key or fixed address is involved: this is host binding, its loosest correct binding.
 - **Check:** `t_net_loopback` exercises the four-byte startup test, two-endpoint exchange, connected filtering, peek/truncation, nonblocking and timed receive, remote rejection, mixed EventFd readiness, and close/reuse during waits; `t_net_eventfd` retains the existing event-descriptor checks.
 - **Found on:** [Divinity: Original Sin 2 - Definitive Edition](../../dm/games/010027400CDC6000/README.md) (update 1.0.12, SDK 9.3.0).
+
+### Finalizing an SSL library that is already uninitialized
+
+- **Symptom:** Shadow Generations stops presenting before the title screen while audio keeps running. Its main thread repeats `nn::ssl::Finalize` at `main+0x12bf4e0` until the call returns a nonzero result.
+- **Cause:** the hooks always returned success. The SDK's `SslApiBase` counts initialization references. A repeated `Initialize` takes another reference and returns `0x1927b`. The public `Finalize` returns success for each released reference and `0xca7b` when there is none. The C wrappers call the C++ functions.
+- **Fix:** `hle_ssl_apple.m` (`dm_ssl_initialize`, `dm_ssl_finalize`) keeps the reference count and result codes across the C and C++ entry points, including initialization with a concurrency limit, offline and in every network mode. The transition to zero is atomic so concurrent finalizers cannot underflow the count; the contexts and connections still open end with the last reference.
+- **Found on:** [SONIC X SHADOW GENERATIONS](../../dm/games/01005EA01C0FC000/README.md#found-on-this-game). The SDK 17.5.3 implementation is at `sdk+0x3d0974` / `+0x3d0994`, with the public `Finalize` at `+0x3d0e20`. SDKs 1.5.0 and 13.3.2 use the same return codes.
+- **Check:** `make -C dm/host/tests GAME=<id> ssl` (`t_ssl`: references taken and released through both APIs, the first call after all are released, reinitialization, in the offline, LAN and Nextendo modes).
 
 ### The local user's profile image
 
