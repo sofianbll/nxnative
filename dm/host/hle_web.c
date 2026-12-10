@@ -91,13 +91,13 @@ static void web_end_locked(uint32_t reason, const char *url) {   // the page end
 // Front end reports (main thread)
 void dm_web_message(const char *msg, size_t n) {
     pthread_mutex_lock(&g_web_mu);
-    static int logged; if (logged++ < 16) LOG("web: content message from the page: \"%.*s\"", (int)(n > 80 ? 80 : n), msg);
+    static int logged; if (logged++ < 16) LOG("web: content message from the page (%zu bytes)", n);   // not its text: a page can send what the player typed in it
     if (g_web_state == 1 || g_web_state == 2) msg_push(msg, n);
     pthread_mutex_unlock(&g_web_mu);
 }
 void dm_web_ended(uint32_t reason, const char *url) {
     pthread_mutex_lock(&g_web_mu);
-    if (g_web_state == 1 || g_web_state == 2) LOG("web: the page ended: exit reason %u, last URL %s", reason, url && *url ? url : "(none)");
+    if (g_web_state == 1 || g_web_state == 2) LOG("web: the page ended: exit reason %u, last URL %.*s", reason, url && *url ? (int)strcspn(url, "?#") : 6, url && *url ? url : "(none)");   // without its parameters
     web_end_locked(reason, url);
     pthread_mutex_unlock(&g_web_mu);
 }

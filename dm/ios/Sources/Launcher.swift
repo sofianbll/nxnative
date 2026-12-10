@@ -370,7 +370,7 @@ private struct LauncherView: View {
             setenv("DM_NEXTENDO_BIRTHDAY", b, 1); fputs("launcher: DM_NEXTENDO_BIRTHDAY set\n", stderr)
         }
         if getenv("DM_NEXTENDO_COUNTRY") == nil, let region = Locale.current.region?.identifier, region.count == 2, region.allSatisfy({ $0.isASCII && $0.isUppercase }) {
-            setenv("DM_NEXTENDO_COUNTRY", region, 1); fputs("launcher: DM_NEXTENDO_COUNTRY=\(region)\n", stderr)
+            setenv("DM_NEXTENDO_COUNTRY", region, 1); fputs("launcher: DM_NEXTENDO_COUNTRY set\n", stderr)
         }
     }
 
@@ -381,7 +381,7 @@ private struct LauncherView: View {
         guard vpnShown && (vpnOn || !vpnTyped.isEmpty) else { return }
         setenv("DM_NET_VPN", "1", 1)
         if vpnTyped.isEmpty { fputs("launcher: DM_NET_VPN=1\n", stderr); return }
-        setenv("DM_NET_DISCOVERY_PEER", vpnTyped, 1); fputs("launcher: DM_NET_VPN=1 DM_NET_DISCOVERY_PEER=\(vpnTyped)\n", stderr)
+        setenv("DM_NET_DISCOVERY_PEER", vpnTyped, 1); fputs("launcher: DM_NET_VPN=1 DM_NET_DISCOVERY_PEER set\n", stderr)
     }
 
     private func appIcon() -> UIImage? {

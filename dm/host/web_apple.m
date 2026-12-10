@@ -404,7 +404,7 @@ static NSString *mime(NSString *ext) {
     }
     NSString *s = a.request.URL.scheme.lowercaseString;
     if ([s isEqualToString:@"dmweb"] || [s isEqualToString:@"about"] || [s isEqualToString:@"data"] || [s isEqualToString:@"blob"]) { done(WKNavigationActionPolicyAllow); return; }
-    LOG("web: the page went to %s: refused (offline pages stay in their document)", u.UTF8String);
+    LOG("web: the page went to %.*s: refused (offline pages stay in their document)", (int)strcspn(u.UTF8String ?: "", "?#"), u.UTF8String ?: "");   // without its parameters
     done(WKNavigationActionPolicyCancel);
 }
 - (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n {

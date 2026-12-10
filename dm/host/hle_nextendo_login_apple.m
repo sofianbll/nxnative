@@ -71,7 +71,7 @@ static void store_locked(NSDictionary *record, NSString *access, NSString *why, 
     if (![name isEqualToString:g_cache.username]) atomic_store(&g_display_online,-1);
     g_cache.username = name;
     g_cache.access = access; g_cache.access_at = now;
-    fprintf(stderr, "[dm] nextendo: signed in as %s\n", [record[@"identity"][@"username"] UTF8String]);
+    fputs("[dm] nextendo: signed in\n", stderr);   // not as whom: the log is a file players hand over
 }
 
 // Starts a fetch on a queue unless one runs or the last failure is under 30 s old. The network round trips run without the lock
