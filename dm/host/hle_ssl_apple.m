@@ -143,18 +143,17 @@ void dm_ssl_set_peer_guard(bool (*guard)(const char *)) { atomic_store(&peerGuar
 void dm_ssl_set_builtin_fallback(dm_ssl_builtin_provider provider) { atomic_store(&builtinFallback, provider); }
 // Initialization references, in every network mode. The C entry points forward to the C++ library on Horizon. A repeated Initialize still takes a reference, and Finalize returns
 // NotInitialized once they have all been released: Shadow Generations drains them before it initializes SSL again (main+0x12bf4e0) and spins for ever when every Finalize succeeds.
-// The service's contexts and connections go with the last reference.
-static _Atomic uint64_t initializeReferences;
+// The service's contexts and connections go with the last reference, under the same lock: an Initialize right after it keeps the contexts it creates.
+static uint64_t initializeReferences;   // under registry
 uint32_t dm_ssl_initialize(unsigned concurrency) {
     if (concurrency < 1 || concurrency > 4) return DM_SSL_FAIL;
-    return atomic_fetch_add(&initializeReferences, 1) ? DM_SSL_ALREADY_INITIALIZED : 0;
+    pthread_mutex_lock(&registry); uint64_t before = initializeReferences++; pthread_mutex_unlock(&registry);
+    return before ? DM_SSL_ALREADY_INITIALIZED : 0;
 }
 uint32_t dm_ssl_finalize(void) { @autoreleasepool {
-    uint64_t references = atomic_load(&initializeReferences);
-    while (references && !atomic_compare_exchange_weak(&initializeReferences, &references, references - 1)) {}
-    if (!references) return DM_SSL_NOT_INITIALIZED;
-    if (references > 1) return 0;
     pthread_once(&once, initialize_registry); pthread_mutex_lock(&registry);
+    uint64_t before = initializeReferences; if (before) initializeReferences--;
+    if (before != 1) { pthread_mutex_unlock(&registry); return before ? 0 : DM_SSL_NOT_INITIALIZED; }
     NSArray *objects = connections.allValues; [connections removeAllObjects]; [contexts removeAllObjects]; pthread_mutex_unlock(&registry);
     for (DmTlsConnection *c in objects) { atomic_store(&c->closed, true); if (atomic_load(&c->descriptor) >= 0 && !c.doNotClose && c.guestDescriptor >= 0) dm_net_close_generation(c.guestDescriptor, c.socketGeneration); }
     return 0;
