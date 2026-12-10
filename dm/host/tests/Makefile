@@ -123,6 +123,7 @@ run: $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_siz
 	$(B)/t_input_map
 	$(B)/t_window_size
 	$(B)/t_key_labels
+	$(B)/t_menu_keys
 	$(B)/t_launcher_contract
 	$(B)/t_haptics
 	$(B)/t_haptics_apple
@@ -428,7 +429,13 @@ $(B)/t_window_size: t_window_size.c ../window_size.h | $(B)
 	$(CLANG) -O1 -Wall -Wextra -Werror -Wno-unused-function -I.. -o $@ t_window_size.c
 $(B)/t_key_labels: t_key_labels.c ../key_labels_mac.h ../input_map.h ../dm_input.h | $(B)
 	$(CLANG) -O1 -Wall -Wextra -Werror -Wno-unused-function -I.. -o $@ t_key_labels.c -framework Carbon
-.PHONY: window-size key-labels
+# The menus' ⌘1 to ⌘4 and ⌘/ without Shift on every keyboard layout (menu_keys_mac.h): made-up key presses, no window
+run: $(B)/t_menu_keys
+$(B)/t_menu_keys: t_menu_keys.m ../menu_keys_mac.h ../key_labels_mac.h ../input_map.h ../dm_input.h | $(B)
+	$(CLANG) -O1 -Wall -Wextra -Werror -Wno-unused-function -fobjc-arc -I.. -o $@ t_menu_keys.m -framework Cocoa -framework Carbon
+.PHONY: window-size key-labels menu-keys
+menu-keys: $(B)/t_menu_keys
+	$(B)/t_menu_keys
 window-size: $(B)/t_window_size
 	$(B)/t_window_size
 key-labels: $(B)/t_key_labels

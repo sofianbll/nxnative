@@ -25,6 +25,7 @@
 #include "input_map.h"
 #include "window_size.h"
 #include "key_labels_mac.h"
+#import "menu_keys_mac.h"
 #include "haptics_apple.h"
 #include "motion_apple.h"
 #include "motion_pro_mac.h"
@@ -2730,8 +2731,7 @@ void front_run(void (*guest)(void)) {
             NSString *const titles[] = {@"Actual Size (1×)", @"1.5×", @"Double Size (2×)", @"Fill Screen"};
             const ws_kind kinds[] = {WS_1X, WS_1_5X, WS_2X, WS_FILL};
             for (int i = 0; i < 4; i++) {
-                NSMenuItem *it = [wm addItemWithTitle:titles[i] action:@selector(pick:) keyEquivalent:[NSString stringWithFormat:@"%d", i + 1]];
-                it.tag = kinds[i]; it.target = wsm;
+                mk_add(wm, titles[i], @selector(pick:), wsm, [NSString stringWithFormat:@"%d", i + 1]).tag = kinds[i];
             }
         }
         {   // HDR (DmHdrMenu above): ⌃⌘H is free (⌘H hides the app, ⌥⌘H the others, ⌃⌘F is full screen)
@@ -2753,8 +2753,7 @@ void front_run(void (*guest)(void)) {
         {   // The keyboard's keys, named as this Mac's layout prints them (⌘/); the same names go to the log once
             static DmKeysHelp *kh; kh = [DmKeysHelp new];
             [controls addItem:[NSMenuItem separatorItem]];
-            NSMenuItem *keys = [controls addItemWithTitle:@"Keyboard Keys…" action:@selector(show:) keyEquivalent:@"/"];
-            keys.target = kh;
+            mk_add(controls, @"Keyboard Keys…", @selector(show:), kh, @"/");
             char layout[128], help[1024]; keys_help_text(0, layout, sizeof layout, help, sizeof help);
             for (char *c = help; *c; c++) if (*c == '\n') *c = ';';
             LOG("front end: keyboard layout %s: %s", layout[0] ? layout : "unknown", help);
@@ -2797,7 +2796,11 @@ void front_run(void (*guest)(void)) {
         pads_start();
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown | NSEventMaskKeyUp handler:^NSEvent *(NSEvent *e) {
             if (e.window != win) return e;   // Only swallow keys for the game window; other windows such as the software keyboard input box receive typing as usual
-            if (e.type == NSEventTypeKeyDown && (e.modifierFlags & NSEventModifierFlagCommand)) return e;   // ⌘ shortcuts go to the menu; a key released while ⌘ is held still reaches the game, or it would stay pressed
+            if (e.type == NSEventTypeKeyDown && (e.modifierFlags & NSEventModifierFlagCommand)) {   // ⌘ shortcuts go to the menu; a key released while ⌘ is held still reaches the game, or it would stay pressed
+                TISInputSourceRef src; const void *uchr = kl_current(&src);
+                BOOL done = mk_key(NSApp.mainMenu, e, uchr); kl_release(src);   // ⌘1 to ⌘4 and ⌘/ without Shift on any layout (menu_keys_mac.h)
+                return done ? nil : e;
+            }
             if (e.type == NSEventTypeKeyDown && fn_shortcut(e)) return e;   // fn (Globe) + a letter is the system's (fn+F full screen, GitHub issue #873), not the game's F
             if (hq_visible(g_hq.phase) && ((e.modifierFlags & (NSEventModifierFlagControl|NSEventModifierFlagOption)) == (NSEventModifierFlagControl|NSEventModifierFlagOption))) {
                 if (e.type == NSEventTypeKeyUp) [g_ov_keys_down removeIndex:e.keyCode];
