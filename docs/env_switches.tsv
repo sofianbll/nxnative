@@ -552,6 +552,7 @@ DM_UE_TEXTURE_POOL	switch	Megabytes Unreal's texture streaming pool (`r.Streamin
 DM_UPSCALER	player	`metalfx` draws the game's own upscaler shaders (NDSR networks found by the shader map) with MetalFX's spatial scaler; `game` (the default) runs them; `ab` with `DM_AB=<frames>` draws it with MetalFX in every second phase (a measurement in one run)
 DM_USER_1_IMAGE	switch	Through `DM_USER_8_IMAGE`: absolute path to a local 256×256 JPEG for the registered account; ignored in Nextendo. See [Local users](frontends.md#local-users-and-the-account-selector)
 DM_USER_2_NAME	switch	Through `DM_USER_8_NAME`: optional nickname for the registered local account, not a controller slot; ignored in Nextendo. See [Local users](frontends.md#local-users-and-the-account-selector)
+DM_USER_<n>	switch	The family of `DM_USER_<n>_NAME` and `DM_USER_<n>_IMAGE` above, for the registered local account number `<n>`
 DM_VK_CAPTURE	path	`=<dir>` (Mac) writes every SPIR-V module the game creates to `<dir>/<key>.spv`; the NSP script's Vulkan shader capture stage sets it
 DM_VK_LOG	diagnostic	`=1` logs Vulkan object creation in the Vulkan-on-Metal layer
 DM_VSYNC_HZ	switch	`=<Hz>`: rate at which a host thread fires the vi vsync event when the display link does not drive it (default 60)
