@@ -67,6 +67,14 @@ static int fault_stream_close(void *cookie) {
     return r;
 }
 
+// Whether path is the cloud bundle fail_bundle_suffix names. fetch_timed reads and verifies a fetched bundle under its temporary name, <local>.<pid>-<n>.part, before
+// it is <local>, so that name counts as <local>. fail_bundle_hits counts the faults given: a fault that is never reached proves nothing
+static _Atomic int fail_bundle_hits;
+static int fault_bundle(const char *path) {
+    char name[PATH_MAX]; snprintf(name, sizeof name, "%s", path);
+    if (ends(name, ".part")) { name[strlen(name) - 5] = 0; char *id = strrchr(name, '.'); if (id) *id = 0; }
+    return ends(name, fail_bundle_suffix);
+}
 static FILE *test_fopen(const char *path, const char *mode) {
     if (slow_archive && !strcmp(mode, "rb") && strstr(path, "/report-")) usleep(500000);
     if (track_metadata && !strcmp(mode, "w")) {
@@ -75,7 +83,8 @@ static FILE *test_fopen(const char *path, const char *mode) {
         if (metadata) metadata_fd = fileno(metadata);
         return metadata;
     }
-    if (fail_bundle_suffix && !strcmp(mode, "rb") && ends(path, fail_bundle_suffix)) {
+    if (fail_bundle_suffix && !strcmp(mode, "rb") && fault_bundle(path)) {
+        fail_bundle_hits++;
         if (fail_bundle_open) { errno = EIO; return NULL; }
         if (fail_bundle_read_at != (size_t)-1 || fail_bundle_eof_eio) {
             int fd = open(path, O_RDONLY);
@@ -1263,11 +1272,13 @@ static int bundle_mount_child(const char *save, const char *title, const char *c
         setenv("DM_SAVE_SYNC", cloud_dir, 1);
         unsetenv("DM_SAVE_SYNC_CHOICE");
         fail_bundle_suffix = suffix;
+        fail_bundle_hits = 0;
         fail_bundle_open = open_eio;
         fail_bundle_read_at = read_at;
         fail_bundle_eof_eio = eof_eio;
         int mr = mount_once(save, title);
         int flushed = mr == 0 ? save_sync_flush(5000) : 0;
+        if (suffix && !fail_bundle_hits) _exit(3);   // the fault was never reached
         _exit(mr != 0 ? 2 : flushed ? 0 : 1);
     }
     int st = 0;
@@ -1363,11 +1374,12 @@ static void read_error_preservation_cases(const char *folder) {
 
     // 2. send_save with conflicting saves + injected fopen/read/trailer EIO leaves active cloud bytes and sync base untouched
     for (int mode = 0; mode < 3; mode++) {
-        fail_bundle_suffix = "/theirs.dmsync";
+        fail_bundle_suffix = "/cloud.dmsync"; fail_bundle_hits = 0;   // send_save's name for the cloud's save it fetches
         fail_bundle_open = (mode == 0);
         fail_bundle_read_at = (mode == 1) ? (size_t)(HDR + 4) : (size_t)-1;
         fail_bundle_eof_eio = (mode == 2);
         CHECK(send_save(local, TID, cf, 0) == 0, "send_save refuses overwrite on fetched-bundle EIO");
+        CHECK(fail_bundle_hits > 0, "the fetched-bundle EIO reached send_save's read");
         fail_bundle_suffix = NULL; fail_bundle_open = 0; fail_bundle_read_at = (size_t)-1; fail_bundle_eof_eio = 0;
 
         uint8_t *now = NULL; size_t now_len = 0;
@@ -1389,11 +1401,12 @@ static void read_error_preservation_cases(const char *folder) {
           "report without fault sees cloud=1 and conflict=1");
 
     // 4. save_sync_report and mount_once distinguish UNAVAILABLE (EIO / unknown version) from MALFORMED
-    fail_bundle_suffix = ".dmsync";
+    fail_bundle_suffix = ".dmsync"; fail_bundle_hits = 0;
     fail_bundle_open = 0; fail_bundle_read_at = HDR + 4; fail_bundle_eof_eio = 0;
     CHECK(!save_sync_report(local, TID, cloud_dir, 2000, report, sizeof report) &&
           strstr(report, "cloud=-1 ") && strstr(report, "chash=- ") && strstr(report, "cdevice=- ") && strstr(report, "conflict=0"),
           "save_sync_report marks bundle read EIO as cloud=-1 (unavailable)");
+    CHECK(fail_bundle_hits > 0, "the bundle read EIO reached save_sync_report's read");
     fail_bundle_suffix = NULL; fail_bundle_read_at = (size_t)-1;
 
     CHECK(bundle_mount_child(local, TID, cloud_dir, "/in.dmsync", 0, HDR + 4, 0) == 1,
