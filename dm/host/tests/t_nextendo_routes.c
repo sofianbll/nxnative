@@ -185,5 +185,17 @@ int main(int argc, char **argv) {
     setenv("DM_NEXTENDO_ROUTES", "invalid-relative-profile", 1);
     CHECK(dm_net_nextendo_enabled(), "an explicitly supplied invalid profile does not silently fall back to unrestricted AUTO");
     setenv("DM_NETWORK", "lan", 1); CHECK(!dm_bcat_online_enabled(), "BCAT capability stays off in local mode without any account read"); dm_net_addrinfo hint = {.family=2,.type=1}; void *answer = NULL; CHECK(dm_net_getaddrinfo("localhost", "0", &hint, &answer) == 0, "LAN resolver behavior remains independent of Nextendo policy"); if (answer) dm_net_freeaddrinfo(answer);
+    // Nextendo is never needed to play: without a usable profile the run goes offline, in both modes that would use it; nothing else changes
+    for (int automatic = 0; automatic < 2; automatic++) {
+        const char *asked = automatic ? "auto" : "nextendo"; setenv("DM_NETWORK", asked, 1); setenv("DM_NEXTENDO_ROUTES", "/given", 1);
+        CHECK(dm_nextendo_offline_unless_ready() == status, "why Nextendo is off, or 0");
+        CHECK(!strcmp(getenv("DM_NETWORK"), status ? "offline" : asked) && !getenv("DM_NEXTENDO_ROUTES") == !!status, "offline without a usable profile, unchanged with one");
+        CHECK(dm_net_enabled() == !status && dm_net_nextendo_enabled() == !status, "an unusable profile opens no network");
+    }
+    unsetenv("DM_NEXTENDO_ROUTES"); const char *local[] = {"offline", "lan", "ldn", "auto"};
+    for (int i = 0; i < 4; i++) {
+        setenv("DM_NETWORK", local[i], 1);
+        CHECK(!dm_nextendo_offline_unless_ready() && !strcmp(getenv("DM_NETWORK"), local[i]), "a mode without Nextendo is left as it is");
+    }
     printf("Nextendo routes: %d checks, %d failures (status %d)\n", checks, failures, status); return failures ? 1 : 0;
 }

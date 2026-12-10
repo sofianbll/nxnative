@@ -995,11 +995,28 @@ class App(unittest.TestCase):
         self.assertEqual(private.parent.parent, t / f'home/Library/Application Support/nxnative/{TID}')
         self.assertEqual((r['routes_mode'], r['routes_data']), ('600', 'synthetic routes'))
         self.assertFalse(private.parent.exists())  # the private copy lives only for the run
-        routes.write_bytes(b'modified after sealing\n')
-        p = self.launch(app=moved, DM_NETWORK='nextendo'); p.communicate(timeout=30)
-        self.assertEqual(p.returncode, 1)
-        self.assertIn('Cannot use the Nextendo service profile', (t / 'home/alert.txt').read_text())
-        self.assertFalse(list(private.parent.parent.glob('.nextendo-services.*')))
+        # Nextendo is never needed to play: a profile that is damaged, or gone, starts the game offline with a line in the log, and no alert
+        (t / 'home/alert.txt').unlink(missing_ok=True)
+        damage = [('damaged', lambda: routes.write_bytes(b'modified after sealing\n')), ('a file missing', routes.unlink), ('missing', lambda: shutil.rmtree(routes.parent))]
+        for what, harm in damage:
+            harm()
+            for mode in ('nextendo', 'auto'):
+                with self.subTest(profile=what, mode=mode):
+                    self.assert_offline(run(DM_NETWORK=mode))
+                    self.assertFalse(list(private.parent.parent.glob('.nextendo-services.*')))
+
+    def assert_offline(self, r):
+        self.assertEqual(r['DM_NETWORK'], 'offline')
+        self.assertNotIn('DM_NEXTENDO_ROUTES', r); self.assertNotIn('DM_NEXTENDO_CLIENT_ID', r)
+        self.assertFalse((self.tmp / 'home/alert.txt').exists())
+        log = (self.tmp / f'home/Library/Logs/nxnative/{TID}.log').read_text()
+        self.assertEqual(log.count("launcher: Nextendo: this app's service profile is missing or damaged; the game starts offline"), 1, log)
+
+    def test_nextendo_in_an_app_without_a_profile_starts_offline(self):
+        for name in ('alert.txt', 'host_run.txt'): (self.tmp / 'home' / name).unlink(missing_ok=True)
+        p = self.launch(DM_NETWORK='nextendo', DM_NEXTENDO_CLIENT_ID='unused'); out = p.communicate(timeout=30)[0].decode()
+        self.assertEqual(p.returncode, 7, out)
+        self.assert_offline(self.host_run())
 
     def test_automatic_is_local_only_in_a_plain_mac_app(self):
         p = self.launch(DM_NETWORK='auto', DM_NET_VPN='1', DM_NET_DISCOVERY_PEER='100.101.2.3',

@@ -17,6 +17,11 @@ int dm_nextendo_routes_status(void);
 size_t dm_nextendo_routes_count(void);
 // Explicit setup recovery only. A successfully published policy stays immutable.
 int dm_nextendo_routes_retry_unconfigured(void);
+// Nextendo is never needed to play: when this run asks for it (dm_net_nextendo_enabled)
+// without a usable policy, the run becomes offline (DM_NETWORK, no DM_NEXTENDO_ROUTES)
+// and opens no network. Returns why, or 0 when nothing changed. Reads local files only.
+// Call before the loader picks main.
+int dm_nextendo_offline_unless_ready(void);
 
 // Strong capability hook for an optional BCAT backend; absent providers default off.
 int dm_bcat_online_enabled(void);

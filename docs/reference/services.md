@@ -1572,6 +1572,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Check:** `PYTHONUTF8=1 python -m unittest dm.tools.tests.test_nextendo_patches` (`NextendoNeverBlocksTheBuild`: no catalog, no service profile, a patch that does not apply); `make -C dm/host/tests GAME=<id> nextendo-login` (a slow sign-in costs the game 2 s, the prefetch, no retry for 30 s, an expiring record, the bounded lock) and `bcat` (`timeout`: the calendar's launch ends after 2 s; `delivery-slow`: the cache within 3 s).
 - **Found on:** an audit of what a player meets when Nextendo does not answer, 2026-12-05 (code reading; the durations are the code's timeouts, not measured with the network cut). Mods stay off in Nextendo mode (`loader.c`), a product decision this does not change.
 
+### A missing or damaged Nextendo profile stops the game from starting
+
+- **Symptom:** a Mac app started with `DM_NETWORK=nextendo` (or `auto`, in an app built with `--nextendo`) shows "Cannot use the Nextendo service profile. Rebuild with --nextendo, or select Offline or Local communication." and never starts the game. A profile only the host finds damaged (`DM_NEXTENDO_ROUTES`, or the iPhone's copy) starts Nextendo's patched `main` with every service refused.
+- **Cause:** the launcher (`dm/mac/launcher.c`) ended the launch when `nextendo_at_launch` could not give the host a profile; the host read the policy only at the first name lookup.
+- **Fix:** Nextendo is never needed to play: the game starts offline, with one line in the log and no alert. The launcher sets `DM_NETWORK=offline` when the app's profile is missing or damaged, and the host does the same for a policy it cannot use (`dm_nextendo_offline_unless_ready`, before the loader picks `main`). Offline in `auto` too: ordinary DNS must not replace a profile that was given and is damaged.
+- **Check:** `python3 -m unittest dm.tools.tests.test_nsp_mac_app` (a profile changed after signing, one missing a file, none); `make -C dm/host/tests GAME=<id> nextendo-routes` (every bad profile, in both modes).
+- **Found on:** code reading during an upstream merge, 2026-12-10.
+
 ### Nextendo friends see a running game as offline
 
 - **Symptom:** the game signs in to Nextendo, but friends never see it running.

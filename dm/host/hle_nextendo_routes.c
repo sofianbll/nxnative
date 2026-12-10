@@ -81,7 +81,7 @@ static int load_ca(int directory, const char *name, const char *expected, route 
     if (!name[0] || strlen(name) > NAME_MAX || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..") || strlen(expected) != 64) return DM_NEXTENDO_ROUTES_CERTIFICATE;
     uint8_t digest[CC_SHA256_DIGEST_LENGTH];
     for (unsigned i = 0; i < sizeof digest; i++) { int a = hex_digit(expected[i * 2]), b = hex_digit(expected[i * 2 + 1]); if (a < 0 || b < 0) return DM_NEXTENDO_ROUTES_CERTIFICATE; digest[i] = (uint8_t)(a * 16 + b); }
-    int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW); if (fd < 0) return DM_NEXTENDO_ROUTES_CERTIFICATE;
+    int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); if (fd < 0) return DM_NEXTENDO_ROUTES_CERTIFICATE;
     int status = read_regular(fd, CERT_MAX, &entry->ca, &entry->ca_size); close(fd); if (status) return status;
     uint8_t actual[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(entry->ca, (CC_LONG)entry->ca_size, actual); if (memcmp(actual, digest, sizeof actual)) return DM_NEXTENDO_ROUTES_CERTIFICATE;
     CFDataRef data = CFDataCreate(kCFAllocatorDefault, entry->ca, (CFIndex)entry->ca_size);
@@ -95,7 +95,7 @@ static int load_policy(const char *path, route **output, size_t *count) {
     char parent[PATH_MAX]; memcpy(parent, path, path_size + 1); char *slash = strrchr(parent, '/'); if (!slash || !slash[1]) return DM_NEXTENDO_ROUTES_INVALID;
     const char *file = path + (slash - parent) + 1; if (slash == parent) slash[1] = 0; else *slash = 0;
     int directory = open(parent, O_RDONLY | O_CLOEXEC | O_DIRECTORY); if (directory < 0) return errno == ENOENT ? DM_NEXTENDO_ROUTES_MISSING : DM_NEXTENDO_ROUTES_IO;
-    int fd = openat(directory, file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW); if (fd < 0) { int status = errno == ENOENT ? DM_NEXTENDO_ROUTES_MISSING : DM_NEXTENDO_ROUTES_IO; close(directory); return status; }
+    int fd = openat(directory, file, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK); if (fd < 0) { int status = errno == ENOENT ? DM_NEXTENDO_ROUTES_MISSING : DM_NEXTENDO_ROUTES_IO; close(directory); return status; }
     uint8_t *data = NULL; size_t size = 0; int status = read_regular(fd, CONFIG_MAX, &data, &size); close(fd);
     if (status) { close(directory); return status; }
     if (memchr(data, 0, size)) { free(data); close(directory); return DM_NEXTENDO_ROUTES_INVALID; }
@@ -220,6 +220,12 @@ int dm_nextendo_routes_retry_unconfigured(void) {
     // action may retry that state; a valid published table is never replaced.
     if (status != DM_NEXTENDO_ROUTES_READY) atomic_store(&policy_status, DM_NEXTENDO_ROUTES_UNINITIALIZED);
     pthread_mutex_unlock(&policy_lock); return status;
+}
+int dm_nextendo_offline_unless_ready(void) {
+    if (!dm_net_nextendo_enabled()) return 0;
+    int status = dm_nextendo_routes_initialize();
+    if (status) { setenv("DM_NETWORK", "offline", 1); unsetenv("DM_NEXTENDO_ROUTES"); }
+    return status;
 }
 int dm_nextendo_routes_status(void) { return atomic_load(&policy_status); }
 size_t dm_nextendo_routes_count(void) { return atomic_load(&policy_status) == DM_NEXTENDO_ROUTES_READY ? route_count : 0; }

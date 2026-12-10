@@ -315,10 +315,10 @@ int main(int argc, char **argv) {
     programs_table(contents, res, sup);
     if (chdir(sup)) { fprintf(stderr, "[RED] launcher: cannot enter %s\n", sup); return 1; }
     char private_routes[PATH_MAX] = "";
-    if (!nextendo_at_launch(dm, sup, private_routes)) {
-        if (*private_routes) removefile(private_routes, NULL, REMOVEFILE_RECURSIVE);
-        alert(name, "Cannot use the Nextendo service profile. Rebuild with --nextendo, or select Offline or Local communication.");
-        return 1;
+    if (!nextendo_at_launch(dm, sup, private_routes)) {   // Nextendo is never needed to play: offline, as the host does for a profile it cannot use (hle_nextendo_routes.c)
+        if (*private_routes) { removefile(private_routes, NULL, REMOVEFILE_RECURSIVE); *private_routes = 0; }
+        fprintf(stderr, "launcher: Nextendo: this app's service profile is missing or damaged; the game starts offline (build the app again with --nextendo to play online)\n");
+        setenv("DM_NETWORK", "offline", 1); unsetenv("DM_NEXTENDO_ROUTES"); unsetenv("DM_NEXTENDO_CLIENT_ID");
     }
     struct sigaction sa = {.sa_handler = forward};   // no SA_RESTART: waitpid below sees EINTR and waits again
     sigemptyset(&sa.sa_mask);

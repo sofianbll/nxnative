@@ -2,6 +2,7 @@
 #include "dm.h"
 #include "front.h"
 #include "nextendo_bcat.h"
+#include "nextendo_routes.h"
 #include "nextendo_social.h"
 #include "net_socket.h"
 #include "../gfx/nvn/dmsh_chain.h"
@@ -103,6 +104,11 @@ static int profile_modules(const char *dir, const char **names) {
 
 // Host loading (independent of UIKit / Metal): read the NSO, relocate, forced take-over, probes / tick gate / keys, start prefetch. By default it runs synchronously in main;
 // the iOS front end can call dm_host_preload_start(same arguments) at the very start of the App's main() so that it runs first on a background thread, in parallel with the UIKit startup chain (⓪ + ① ≈ max(UIKit chain, host loading)).
+// A missing or damaged Nextendo profile never holds up a game: it runs offline
+static void nextendo_or_offline(void) {
+    int why = dm_nextendo_offline_unless_ready();
+    if (why) LOG("Nextendo: the service profile is %s (status %d); the game runs offline", why == DM_NEXTENDO_ROUTES_MISSING ? "missing" : "not usable", why);
+}
 static pthread_key_t g_race_keys[512];
 static unsigned g_race_n, g_race_want;
 static void *keyrace_thread(void *unused);
@@ -127,6 +133,7 @@ static void host_preload(int argc, char **argv) {
         if (c && CFGetTypeID(c) == CFStringGetTypeID()) CFStringGetCString((CFStringRef)c, cs, sizeof cs, kCFStringEncodingUTF8);
         LOG("build: commit %s, shader chain %s, profile %s", cs, DMSH_CHAIN, DM_GAME_ID);
     }
+    nextendo_or_offline();   // before the loader picks main
     const char *race = getenv("DM_TEST_KEYRACE");
     if (race && *race) {
         g_race_want = (unsigned)strtoul(race, NULL, 10);
@@ -189,6 +196,7 @@ int main(int argc, char **argv) {
         if (!same) die("[RED] dm_host_preload_start arguments differ from main's");
         void crash_thread_init(void); crash_thread_init();   // The signal alternate stack is per thread: loading installed it on another thread, so add it for this thread
         LOG("host loading already finished early in the background (dm_host_preload_start)");
+        nextendo_or_offline();   // the iOS launcher picks the network after the loading began
     } else host_preload(argc, argv);
     { void dm_fps_state_apply(void); dm_fps_state_apply(); }   // frame rate and render scale into the frame step state page (loader.c): the iOS launcher sets them after the loading began
     front_run(guest_main);

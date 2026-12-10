@@ -205,18 +205,19 @@ static int boot_env(void) {
     // An app built with --nextendo (build_ipa.sh): the public service profile, unless an env file names another. hle_nextendo_routes.c takes only files of this
     // user's, writable by no one else, and the installer may own the bundle's: a private copy in Library/Application Support each start
     NSString *bundled = [res stringByAppendingPathComponent:@"dm/nextendo-services"];
-    if (!getenv("DM_NEXTENDO_ROUTES") && [fm fileExistsAtPath:[bundled stringByAppendingPathComponent:@"routes.tsv"]]) {
+    if (!getenv("DM_NEXTENDO_ROUTES") && [fm fileExistsAtPath:bundled]) {
         NSString *copy = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES)[0] stringByAppendingPathComponent:@"nxnative/nextendo-services"];
         BOOL ok = [fm createDirectoryAtPath:copy withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
         // every file of the profile: routes.tsv, provider-ca.der, manifest.json and the pinned server certificates (<SHA-256>.der, dm/tools/nextendo_services.py)
         NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:bundled error:nil];
-        ok = ok && files.count;
+        ok = ok && [files containsObject:@"routes.tsv"];   // or a copy from an earlier start would stand in for it
         for (NSString *f in files) {
             NSString *to = [copy stringByAppendingPathComponent:f];
             ok = ok && [[NSData dataWithContentsOfFile:[bundled stringByAppendingPathComponent:f]] writeToFile:to atomically:YES] && !chmod(to.fileSystemRepresentation, 0600);
         }
-        if (ok) setenv("DM_NEXTENDO_ROUTES", [copy stringByAppendingPathComponent:@"routes.tsv"].fileSystemRepresentation, 0);
-        else fprintf(stderr, "[RED] boot: the Nextendo service profile could not be copied to %s; Nextendo mode refuses every service\n", copy.fileSystemRepresentation);
+        // a failed copy names the bundle's own file: the host uses it, or runs the game offline (dm_nextendo_offline_unless_ready); never left unset, which "auto" takes for an app without Nextendo
+        setenv("DM_NEXTENDO_ROUTES", [ok ? copy : bundled stringByAppendingPathComponent:@"routes.tsv"].fileSystemRepresentation, 0);
+        if (!ok) fprintf(stderr, "[RED] boot: the Nextendo service profile could not be copied to %s\n", copy.fileSystemRepresentation);
     }
     chdir(doc.fileSystemRepresentation);
     g_argv[0] = strdup("dmhost"); g_argv[1] = strdup(dm.fileSystemRepresentation); g_argc = 2;

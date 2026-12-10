@@ -69,6 +69,8 @@ def main():
         add("invalid-der.tsv", (header + line).replace("ca.der", "not.der").replace(digest, bad_digest), 5)
         (root / "alias.der").symlink_to(root / "ca.der")
         add("symlink-ca.tsv", text.replace("ca.der", "alias.der"), 5)
+        os.mkfifo(root / "fifo.tsv", 0o600)   # not a regular file: refused at once, not waited for
+        cases.append((str(root / "fifo.tsv"), 3))
         alias = root / "alias.tsv"
         alias.symlink_to(config)
         cases.append((str(alias), 3))
