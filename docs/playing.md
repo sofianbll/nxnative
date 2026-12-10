@@ -77,7 +77,7 @@ Tap Home for the full overlay, or hold Home for half a second for Quick access. 
 
 The game keeps running while the overlay is open; local pads do not feed the game until it closes. **Return to Arcane** (when [enabled by the launcher](frontends.md#mac-home-menu-and-background-pause)) suspends sound and rendering, but an online session can time out. Quick access also changes the display mode, volume and Apple performance HUD. Use **Game settings → Home Button** to reverse the short and long gestures.
 
-To take a screenshot, press **Capture** (**Share** on an Xbox or PlayStation controller, including Switch 2 controllers over Bluetooth) or ⌘⇧S (**Window › Take Screenshot**). It saves the next presented frame at the game's cropped picture resolution, before window scaling and properly tone-mapped when HDR output is on, in `~/Pictures/nxnative/<title ID>/` (overridable with `DM_ALBUM_DIR`; **Window › Show Screenshots** opens the folder).
+To take a screenshot, press ⌘⇧S (**Window › Take Screenshot**). It saves the next presented frame at the game's cropped picture resolution, before window scaling and properly tone-mapped when HDR output is on, in `~/Pictures/nxnative/<title ID>/` (overridable with `DM_ALBUM_DIR`; **Window › Show Screenshots** opens the folder).
 
 ### Switch 2 controllers (Mac)
 
