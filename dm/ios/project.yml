@@ -56,6 +56,8 @@ targets:
         NSPhotoLibraryAddUsageDescription: "Saves the screenshots you take in the game to your photo library."   # front_ios.m front_screenshot_take (in-game menu and controller Capture / Share button)
         GCSupportedGameControllers:
           - ProfileName: ExtendedGamepad
+        NSBonjourServices:
+          - _http._tcp   # dm/host/lan_discovery.m (DM_LAN_DISCOVERY)
         NSLocalNetworkUsageDescription: Local multiplayer uses your local network to find and connect to compatible peers.
         CADisableMinimumFrameDurationOnPhone: true
         UIApplicationSceneManifest:

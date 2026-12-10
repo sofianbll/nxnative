@@ -53,6 +53,13 @@ static void ranges(void) {
     unsigned n=0; while(dm_net_discovery_next(&p,&ip)) { CHECK(ntohl(ip)>0xc0a80800 && ntohl(ip)<0xc0a808ff && ntohl(ip)!=0xc0a80819); ++n; } CHECK(n==253);
     CHECK(!dm_net_discovery_subnet(&p,htonl(0xac101911),htonl(0xfffff000)) && p.count==4093 && dm_net_discovery_duration(&p)==1024);
     n=0; while(dm_net_discovery_next(&p,&ip)) { CHECK(ntohl(ip)>0xac101000 && ntohl(ip)<0xac101fff && ntohl(ip)!=0xac101911); ++n; } CHECK(n==4093);
+    // known peers (LAN discovery) are asked first, once, and alone where the subnet cannot be swept
+    const uint32_t known[]={htonl(0xc0a80863),htonl(0xc0a80805)};
+    CHECK(!dm_net_discovery_subnet(&p,htonl(0xc0a80819),htonl(0xffffff00))); dm_net_discovery_peers(&p,known,2); CHECK(p.automatic && p.count==255);
+    CHECK(dm_net_discovery_next(&p,&ip) && ip==known[0] && dm_net_discovery_next(&p,&ip) && ip==known[1]);
+    n=2; while(dm_net_discovery_next(&p,&ip)) { CHECK(ip!=known[0] && ip!=known[1]); ++n; } CHECK(n==253);
+    CHECK(dm_net_discovery_subnet(&p,htonl(0xc0a80819),htonl(0xffff0000))<0); dm_net_discovery_peers(&p,known,1); CHECK(p.automatic && p.count==1 && dm_net_discovery_duration(&p)==DM_DISCOVERY_TICK_MS);
+    CHECK(dm_net_discovery_next(&p,&ip) && ip==known[0] && !dm_net_discovery_next(&p,&ip));
     const uint32_t masks[]={0,0xffff0000,0xffff00ff,0xfffffffe,0xffffffff};
     for(unsigned i=0;i<sizeof masks/sizeof masks[0];++i) CHECK(dm_net_discovery_subnet(&p,htonl(0xc0a80819),htonl(masks[i]))<0);
     CHECK(dm_net_discovery_subnet(&p,htonl(0xc0a80800),htonl(0xffffff00))<0);

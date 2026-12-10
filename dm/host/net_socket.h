@@ -56,6 +56,7 @@ int dm_net_close_generation(int guest, uint64_t generation);
 // Discovery uses native broadcast when permitted, an optional explicit peer, or
 // a bounded unicast sweep of the actual adapter. Ordinary unicast is unchanged.
 int dm_net_discovery_prepare(uint32_t destination, dm_net_discovery_plan *plan);
+void dm_net_set_lan_discovery(void (*start)(void), size_t (*peers)(uint32_t *out, size_t capacity));   // lan_discovery.m, before the game runs
 // For verified discovery queries only: 1 supplies a best-effort complementary
 // unicast plan, 0 keeps native behavior. Does not alter the real capability,
 // explicit peer choice, or the guest's last errno on native success.

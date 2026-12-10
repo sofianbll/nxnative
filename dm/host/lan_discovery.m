@@ -1,5 +1,5 @@
-// Local LAN peers for DM_NETWORK=lan: HTTP service discovery on Wi-Fi, plus DM_LAN_PEERS (dm_lan_peers.h).
-// Every host links this file (dm/host/Makefile) with Foundation and Network; so does the Mac launcher (dm/mac/pack_app.py).
+// Local LAN peers (DM_LAN_DISCOVERY=1): HTTP service discovery on Wi-Fi, plus DM_LAN_PEERS (dm_lan_peers.h).
+// Every host links this file (dm/host/Makefile) with Foundation and Network; no launcher does.
 // Interface walks and peer parsing happen on start and on path updates, never from a packet.
 // Session state is touched only on the serial queue dm.lan. A callback captures its own object (connection, listener,
 // browser, DNS-SD reference, timer) and does nothing once that object has been replaced.
@@ -10,6 +10,7 @@
 #include "game_profile.h"   // the game host has a profile (DM_GAME_ID); the separate Mac launcher does not
 #endif
 #include <stdio.h>
+#include <stdlib.h>
 #include <arpa/inet.h>
 #include <dns_sd.h>
 #include <ifaddrs.h>
@@ -93,8 +94,9 @@ static nw_connection_t g_in_conn[LAN_IN_MAX];
 static int64_t g_in_due[LAN_IN_MAX];
 
 static int lan_wanted(void) {
-    const char *v = getenv("DM_NETWORK");
-    return v && !strcmp(v, "lan");
+    const char *on = getenv("DM_LAN_DISCOVERY"), *v = getenv("DM_NETWORK"), *vpn = getenv("DM_NET_VPN");
+    if (!on || atoi(on) <= 0 || !v || (strcmp(v, "lan") && strcmp(v, "ldn") && strcmp(v, "auto"))) return 0;
+    return !vpn || atoi(vpn) <= 0;   // a VPN's players are not on the Wi-Fi it searches
 }
 static int on_queue(void) { return dispatch_get_specific(g_queue_key) != NULL; }
 static int64_t now_ms(void) {
@@ -1120,14 +1122,4 @@ void dm_lan_apply_saved_peers(void) {
     }
     dispatch_queue_t q = lan_queue_if_made();
     if (q) on_queue_sync(q, ^{ if (g_running) parse_explicit(); });
-}
-
-const dm_lan_hooks_t *dm_lan_hooks(void) {
-    static const dm_lan_hooks_t hooks = {
-        .start = dm_lan_discovery_start,
-        .peer_interface = dm_lan_peer_interface,
-        .peer_addresses = dm_lan_peer_addresses,
-        .wifi_ipconfig = dm_lan_wifi_ipconfig,
-    };
-    return &hooks;
 }

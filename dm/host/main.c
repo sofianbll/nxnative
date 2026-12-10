@@ -1,5 +1,6 @@
 // Bootstrap: after loading the modules, initialize the SDK runtime in the real order of nn::init::Start (sdk+0x2b0470) in the SDK, then enter nnMain.
 #include "dm.h"
+#include "dm_lan_peers.h"
 #include "front.h"
 #include "nextendo_bcat.h"
 #include "nextendo_routes.h"
@@ -115,6 +116,7 @@ static unsigned g_race_n, g_race_want;
 static void *keyrace_thread(void *unused);
 static void host_preload(int argc, char **argv) {
     g_module_directory=argc>1?argv[1]:NULL;
+    dm_net_set_lan_discovery(dm_lan_discovery_start, dm_lan_peer_addresses);
     g_t0_ns = proc_start_mono_ns();
     flags_init();
     { void dm_diag_samplers_start(void); dm_diag_samplers_start(); }   // DM_MEMSTAT / DM_THRCPU (memstat.m): after the iOS front end has set the env files' switches
