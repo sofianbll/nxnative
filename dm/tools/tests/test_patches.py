@@ -42,13 +42,13 @@ class FrameStateLayout(unittest.TestCase):
     def layout(self, key, patch, enabled=True, name='main', far=False, matched=False):
         # Run the driver's layout adjustment after registry discovery, before
         # any patch-area branch is emitted. No original game bytes are needed.
-        adjustment = next(n for n in tree.body if isinstance(n, ast.If)
-                          and 'FAR' in ast.unparse(n.test) and "PATCHES['FRAME_STEP']" in ast.unparse(n.test)
-                          and 'FS_MATCH' in ast.unparse(n.test))
-        code = compile(ast.Module(body=[adjustment], type_ignores=[]), str(source), 'exec')
+        adjustment = [n for n in tree.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ('HAS_FRAME_STEP', 'TIMING_PAGE')]
+        adjustment.append(next(n for n in tree.body if isinstance(n, ast.If) and 'HAS_FRAME_STEP' in ast.unparse(n.test) and 'PATCH_OFF' in ast.unparse(n)))
+        self.assertEqual(len(adjustment), 3)
+        code = compile(ast.Module(body=adjustment, type_ignores=[]), str(source), 'exec')
         bid = bytes.fromhex('a1'*16)
         ns: dict = dict(BUILD_ID=bid.hex(), NAME=name, FAR=far, FS_MATCH=matched,
-                  KEY_PAGE_OFF=key, PATCH_OFF=patch,
+                  KEY_PAGE_OFF=key, PATCH_OFF=patch, LIQUID_SITES=(), LEVEL5_STARTUP=None,
                   PATCHES={'FRAME_STEP': {bid.hex(): None} if enabled else {}})
         exec(code, ns)
         return ns['PATCH_OFF']
