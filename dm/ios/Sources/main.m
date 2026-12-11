@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include "game_profile.h"   // game profile constants (the RomFS marker path)
 #include "front.h"
+#include "private_env.h"
 #include "romfs_image.h"
 #include "romfs_identity.h"
 #include "player_env.h"
@@ -175,7 +176,7 @@ static bool boot_switches(NSString *doc, NSString *res) {
             if (required || !getenv(k.UTF8String)) {
                 setenv(k.UTF8String, v.UTF8String, required);
                 [from_file addObject:k];
-                fprintf(stderr, "boot: env %s=%s (%s)\n", k.UTF8String, v.UTF8String, required ? "variant/env.txt" : ef.lastPathComponent.UTF8String);
+                fprintf(stderr, "boot: env %s=%s (%s)\n", k.UTF8String, dm_env_shown(k.UTF8String, v.UTF8String), required ? "variant/env.txt" : ef.lastPathComponent.UTF8String);
             }
         }
     }

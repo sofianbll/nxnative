@@ -248,6 +248,15 @@ class BugReport(unittest.TestCase):
                           ('build ID main=' + KEY, False), ('key pressed, short abcd', False), ('keyboard 1234', False)):
             self.assertEqual(br.redact(line + '\n', '/nope')[1], 1 if bad else 0, line)
 
+    def test_private_text_not_shown(self):   # env.txt's and the saved choices' values, and the lines of logs written before the host stopped writing them
+        for line in ('DM_NICK=Hidden', 'launcher: env DM_NICK=Hidden (~/env.txt)', 'launcher.DM_NET_DISCOVERY_PEER = Hidden', 'DM_USER_2_NAME=Hidden', 'DM_NEXTENDO_BIRTHDAY=Hidden',
+                     "[dm] swkbd: title 'Your name' initial 'Hidden' limit 16 min 0 → OK 'Hidden'", "[dm] swkbd: inline keyboard 0x1 → OK 'Hidden'",
+                     '[dm] nextendo: signed in as Hidden', '[dm] web: content message from the page: "Hidden"'):
+            text, dropped = br.redact(line + '\nnext\n', '/nope')
+            self.assertNotIn('Hidden', text, line); self.assertEqual((dropped, text.endswith('\nnext\n')), (0, True), line)
+        for line in ('launcher: env DM_FPS_TARGET=60 (~/env.txt)\n', "[dm] swkbd: title 'Your name' initial 6 bytes limit 16 min 0 → OK, 6 bytes\n", 'DM_NVN_PASS_SPLIT=1\n'):
+            self.assertEqual(br.redact(line, '/nope')[0], line)
+
     def test_size_cap(self):
         (self.home / f'Library/Logs/nxnative/{TID}.log').write_text('HEAD\n' + 'x' * 100 + '\n' * 1 + ('line\n' * 5000) + 'TAIL\n')
         b, _ = br.collect(br.resolve(TID), None, home=str(self.home), file_cap=2000)

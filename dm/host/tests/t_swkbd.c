@@ -1,7 +1,24 @@
 // swkbd unit test (takes seconds): lay out a ShowKeyboardArg by hand following the SDK layout, have swkbd_show write back the String, and all expected bytes are computed by hand.
 // Build and run: cd dm/host/tests && clang -O1 -I.. -o /tmp/t_swkbd t_swkbd.c ../hle_swkbd.c && /tmp/t_swkbd
+#define DM_LOG_IMPL
 #include "../hle.h"
+#include <mach-o/getsect.h>
+#include <stdarg.h>
 #include <stdio.h>
+
+static char g_log[16384];   // every line the keyboard logs
+void dm_log(const char *fmt, ...) {
+    size_t n = strlen(g_log); va_list ap; va_start(ap, fmt);
+    vsnprintf(g_log + n, sizeof g_log - n, fmt, ap); va_end(ap);
+    strlcat(g_log, "\n", sizeof g_log);
+}
+extern const struct mach_header_64 _mh_execute_header;
+static void *hook(const char *name) {
+    unsigned long bytes = 0;
+    const hle_force_ent *e = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
+    for (size_t i = 0; e && i < bytes / sizeof *e; i++) if (!strcmp(e[i].name, name)) return e[i].fn;
+    return NULL;
+}
 
 Result swkbd_show(void *out, const void *arg, int (*input)(const char *, const char *, const char *, const char *, int, char *, int));
 int front_text_input(const char *t, const char *s, const char *g, const char *i, int m, char *o, int c) { (void)t; (void)s; (void)g; (void)i; (void)m; (void)o; (void)c; return -1; }
@@ -44,6 +61,8 @@ static int bytes_eq(const uint8_t *want, size_t n) {   // the first n bytes equa
 void dm_applet_enter(const char *name) { (void)name; }   // hle_oe.c: ShowKeyboard holds the game out of focus; swkbd_show, tested here, does not
 void dm_applet_leave(void) {}
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }   // the real implementation is in hle_os.c; the unit test does not care about the clock
+static uint16_t entered[32];
+static void on_enter(const uint16_t *text) { memcpy(entered, text, sizeof entered); }   // DecidedEnterArg starts with the text
 int main(void) {
     unsetenv("DM_KBD");
     static const uint16_t hero[] = {'H', 'e', 'r', 'o'};
@@ -161,6 +180,33 @@ int main(void) {
     CHECK(!strcmp(g_init, "Hero"), "decoded +0x560 initial text decoded as '%s', expected Hero", g_init);
     CHECK(r == 0 && bytes_eq(w12, sizeof w12), "decoded +0x560 write-back bytes differ");
     sdk_workbuf_offset = 0;
+
+    printf("13 the log never holds the text: not what is typed, not what the box starts with\n");
+    sdk_major = 16;
+    static const uint16_t old_secret[] = {'O', 'l', 'd', 'S', 'e', 'c', 'r', 'e', 't'};
+    for (int way = 0; way < 3; way++) {   // the player's box, a cancel, DM_KBD
+        g_log[0] = 0;
+        mkarg(1, 32, old_secret, 9); g_ret = way != 1; g_reply = "TypedSecret";
+        if (way == 2) setenv("DM_KBD", "TypedSecret", 1);
+        r = swkbd_show(&str, arg, stub);
+        unsetenv("DM_KBD");
+        CHECK(strstr(g_log, "swkbd: title"), "the keyboard is logged");
+        CHECK(!strstr(g_log, "Secret"), "the text is in the log (way %d): %s", way, g_log);
+        CHECK(way == 1 ? r == 0x29F : r == 0 && !strcmp((char *)sbuf, "TypedSecret"), "the game still gets the text (way %d)", way);
+    }
+    unsigned (*ikb_init)(void *, void *) = hook("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv");
+    void (*ikb_enter)(void *, void (*)(const uint16_t *)) = hook("_ZN2nn5swkbd14InlineKeyboard23SetDecidedEnterCallbackEPFvPKNS0_15DecidedEnterArgEE");
+    void (*ikb_appear)(void *, const void *) = hook("_ZN2nn5swkbd14InlineKeyboard6AppearERKNS0_9AppearArgE");
+    int (*ikb_calc)(void *) = hook("_ZN2nn5swkbd14InlineKeyboard4CalcEv");
+    CHECK(ikb_init && ikb_enter && ikb_appear && ikb_calc, "the inline keyboard's take-overs are registered");
+    if (ikb_init && ikb_enter && ikb_appear && ikb_calc) {
+        static int kb; g_log[0] = 0; entered[0] = 0;
+        ikb_init(&kb, NULL); ikb_enter(&kb, on_enter); ikb_appear(&kb, NULL);
+        setenv("DM_KBD", "TypedSecret", 1); ikb_calc(&kb); unsetenv("DM_KBD");
+        CHECK(entered[0] == 'T' && entered[10] == 't' && !entered[11], "the inline keyboard still hands the text to the game");
+        CHECK(strstr(g_log, "OK"), "the inline keyboard is logged");
+        CHECK(!strstr(g_log, "Secret"), "the inline keyboard's text is in the log: %s", g_log);
+    }
 
     printf("%s: %d/%d\n", fails ? "FAILED" : "all passed", checks - fails, checks);
     return fails != 0;
