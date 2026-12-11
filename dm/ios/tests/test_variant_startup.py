@@ -20,7 +20,7 @@ class VariantStartup(unittest.TestCase):
         switches = source[source.index('static bool boot_switches'):source.index('static NSString *program_env(void);')]
         fixture = root / 'boot.m'
         fixture.write_text(
-            '#import <Foundation/Foundation.h>\n#define DM_PLAYER_BUILD 1\n'
+            '#import <Foundation/Foundation.h>\n#include "private_env.h"\n#define DM_PLAYER_BUILD 1\n'
             'extern char **environ;\nstatic char g_boot_message[640];\n'
             'static bool dm_player_diagnostic_key(const char *key) { return !strcmp(key, "DM_TEST_DIAGNOSTIC"); }\n'
             + switches + '\n'
@@ -31,7 +31,7 @@ class VariantStartup(unittest.TestCase):
             '}}\n'
         )
         cls.exe = root / 'boot'
-        subprocess.run(['clang', '-fobjc-arc', '-Wall', '-Werror', str(fixture),
+        subprocess.run(['clang', '-fobjc-arc', '-Wall', '-Werror', '-I', str(REPO / 'dm/host'), str(fixture),
                         '-framework', 'Foundation', '-o', str(cls.exe)], check=True)
 
     def setUp(self):
