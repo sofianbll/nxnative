@@ -21,6 +21,8 @@ int guest_clock_pinned(void) { return 0; }
 uint64_t dm_guest_frame(void) { return 0; }
 void dm_oe_execute(int index, const void *param, size_t n) { (void)index; (void)param; (void)n; }
 void front_web_shot(const char *path) { (void)path; }
+int dm_amiibo_scan(const char *path) { (void)path; return 0; }
+void dm_amiibo_remove(void) {}
 int front_ctrl_support(int min, int max) { (void)min; (void)max; return -1; }
 void (*_Atomic dm_touch_observer)(const dm_touch *t, int n);
 void dm_touch_set(const dm_touch *t, int n) { (void)t; (void)n; }

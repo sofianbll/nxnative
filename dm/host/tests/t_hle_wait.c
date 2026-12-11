@@ -11,6 +11,7 @@ extern uint64_t dm_gate_top[1024];
 extern const unsigned char dm_gate_stubs[];
 void dm_gate_nested(uint64_t sp) { (void)sp; abort(); }
 void guest_thread_set_id(uint64_t id) { (void)id; }
+void guest_thread_set_handle(uint32_t handle) { (void)handle; }
 void guest_gate_stack(int own) { (void)own; }
 void crash_thread_init(void) {}
 void guest_thread_init(void) {}
