@@ -114,6 +114,7 @@ class NextendoNeverBlocksTheBuild(unittest.TestCase):
     def setUp(self):
         import contextlib, importlib.util, io
         spec = importlib.util.spec_from_file_location('build_ipa_from_nsp', REPO / 'scripts/build_ipa_from_nsp.py')
+        assert spec is not None and spec.loader is not None
         self.nsp = importlib.util.module_from_spec(spec); spec.loader.exec_module(self.nsp)
         self.out = io.StringIO(); prog = self.nsp.Progress('json')
         for cm in (contextlib.redirect_stdout(self.out), patch.object(self.nsp.threading, 'Thread'), patch.object(self.nsp, 'PROG', prog)):
