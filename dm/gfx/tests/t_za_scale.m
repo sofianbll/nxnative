@@ -18,6 +18,7 @@ static tex_t target(uint64_t serial, unsigned w, unsigned h, unsigned levels) {
 static void expect_pixels(const tex_t *t, id<MTLTexture> mt, unsigned lv, unsigned x, unsigned y, unsigned w, unsigned h, uint32_t colour) {
     NSUInteger tw = mt.width >> lv, th = mt.height >> lv;
     id<MTLBuffer> buf = [g_dev newBufferWithLength:tw*th*4 options:MTLResourceStorageModeShared];
+    if (!buf) { CHECK(0, "allocate raw verification buffer"); return; }
     id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> e = enc_b_begin(cb);
     [e copyFromTexture:mt sourceSlice:0 sourceLevel:lv sourceOrigin:MTLOriginMake(0,0,0) sourceSize:MTLSizeMake(tw,th,1)
               toBuffer:buf destinationOffset:0 destinationBytesPerRow:tw*4 destinationBytesPerImage:tw*th*4];

@@ -145,7 +145,7 @@ static void check_images(const char *root) {
     assert(saved >= 0 && dup2(fileno(log), STDERR_FILENO) == STDERR_FILENO);
     for (int i = 2; i < DM_USERS; i++) { Uid uid = user_uid(i); expect_image(&uid, k_profile_jpeg, plain); }
     fflush(stderr); assert(dup2(saved, STDERR_FILENO) == STDERR_FILENO && !close(saved));
-    rewind(log);
+    assert(fseek(log, 0, SEEK_SET) == 0);
     const char *reasons[] = {"file is empty or larger", "JPEG is not 256x256", "not a JPEG",
                              "file is empty or larger", "missing JPEG end marker", "not a regular file"};
     char line[256];
