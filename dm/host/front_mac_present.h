@@ -56,3 +56,27 @@ static inline int front_mac_screen_match_mode(const char *env) {
 static inline int front_mac_keep_vrr(int mode, int vrr, int want, int pick_hz, int link) {
     return mode == FRONT_MAC_MATCH_AUTO && vrr && want > 0 && want <= 60 && pick_hz < 120 && link;
 }
+
+// Keep the fork's default off. Explicit auto isolates opaque external fullscreen presents on macOS.
+enum {
+    FRONT_MAC_PQ_UNSET = -2,
+    FRONT_MAC_PQ_AUTO = -1,
+    FRONT_MAC_PQ_OFF = 0,
+    FRONT_MAC_PQ_ON = 1,
+    FRONT_MAC_PQ_AB = 2,
+};
+
+static inline int front_mac_present_queue_mode(const char *env) {
+    if (!env || !*env) return FRONT_MAC_PQ_OFF;
+    if (!strcmp(env, "auto")) return FRONT_MAC_PQ_AUTO;
+    if (!strncmp(env, "ab", 2)) return FRONT_MAC_PQ_AB;
+    return atoi(env) != 0 ? FRONT_MAC_PQ_ON : FRONT_MAC_PQ_OFF;
+}
+
+static inline int front_mac_present_queue_want(int mode, int is_osx, int fullscreen, int builtin, int opaque, int ext_producer, int ab_on) {
+    if (ext_producer) return 0;
+    if (mode == FRONT_MAC_PQ_OFF) return 0;
+    if (mode == FRONT_MAC_PQ_ON) return 1;
+    if (mode == FRONT_MAC_PQ_AUTO) return is_osx && fullscreen && !builtin && opaque;
+    return ab_on != 0;
+}

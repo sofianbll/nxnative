@@ -1,5 +1,4 @@
-// swkbd unit test (takes seconds): lay out a ShowKeyboardArg by hand following the SDK layout, have swkbd_show write back the String, and all expected bytes are computed by hand.
-// Build and run: cd dm/host/tests && clang -O1 -I.. -o /tmp/t_swkbd t_swkbd.c ../hle_swkbd.c && /tmp/t_swkbd
+// Exercise the software keyboard's argument layout, text conversion, inline state transitions and private logging.
 #define DM_LOG_IMPL
 #include "../hle.h"
 #include <mach-o/getsect.h>
@@ -12,19 +11,41 @@ void dm_log(const char *fmt, ...) {
     vsnprintf(g_log + n, sizeof g_log - n, fmt, ap); va_end(ap);
     strlcat(g_log, "\n", sizeof g_log);
 }
-extern const struct mach_header_64 _mh_execute_header;
-static void *hook(const char *name) {
-    unsigned long bytes = 0;
-    const hle_force_ent *e = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
-    for (size_t i = 0; e && i < bytes / sizeof *e; i++) if (!strcmp(e[i].name, name)) return e[i].fn;
-    return NULL;
-}
-
 Result swkbd_show(void *out, const void *arg, int (*input)(const char *, const char *, const char *, const char *, int, char *, int));
-int front_text_input(const char *t, const char *s, const char *g, const char *i, int m, char *o, int c) { (void)t; (void)s; (void)g; (void)i; (void)m; (void)o; (void)c; return -1; }
+static const char *front_reply; static char front_init[256]; static int front_calls;
+int front_text_input(const char *t, const char *s, const char *g, const char *i, int m, char *o, int c) {
+    (void)t; (void)s; (void)g; (void)m;
+    ++front_calls; snprintf(front_init, sizeof front_init, "%s", i ? i : "");
+    if (!front_reply) return -1;
+    snprintf(o, (size_t)c, "%s", front_reply);
+    return 1;
+}
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("  ✗ "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+extern const struct mach_header_64 _mh_execute_header;
+static void *inline_hook(const char *name) {
+    unsigned long bytes = 0;
+    const hle_force_ent *entries = (const hle_force_ent *)getsectiondata(&_mh_execute_header, "__DATA", "swforce", &bytes);
+    for (size_t i = 0; entries && i < bytes / sizeof *entries; ++i) {
+        if (!strcmp(entries[i].name, name)) return entries[i].fn;
+    }
+    return NULL;
+}
+
+typedef struct { uint16_t str[502]; int32_t length; } inline_enter_arg;
+static int inline_enters;
+static void inline_enter(const inline_enter_arg *arg) {
+    ++inline_enters;
+    CHECK(arg->length == 3 && arg->str[0] == 'K' && arg->str[1] == 'b' && arg->str[2] == 'd', "inline keyboard text differs");
+}
+// Changed-string calls as GRID Autosport reads them: the text inline, the length at +0x3ec and the cursor at +0x3f8
+typedef struct { uint16_t str[502]; int32_t length, dic_start, dic_end, cursor; } inline_changed_arg;
+static int inline_changes, inline_finished;
+static inline_changed_arg inline_changed_seen[4];
+static void inline_changed(const inline_changed_arg *arg) { if (inline_changes < 4) inline_changed_seen[inline_changes] = *arg; ++inline_changes; }
+static void inline_on_finished(void) { ++inline_finished; }
 
 static int sdk_major = 16;
 static size_t sdk_workbuf_offset = 0;
@@ -62,7 +83,7 @@ void dm_applet_enter(const char *name) { (void)name; }   // hle_oe.c: ShowKeyboa
 void dm_applet_leave(void) {}
 void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }   // the real implementation is in hle_os.c; the unit test does not care about the clock
 static uint16_t entered[32];
-static void on_enter(const uint16_t *text) { memcpy(entered, text, sizeof entered); }   // DecidedEnterArg starts with the text
+static void on_enter(const inline_enter_arg *arg) { memcpy(entered, arg->str, sizeof entered); }
 int main(void) {
     unsetenv("DM_KBD");
     static const uint16_t hero[] = {'H', 'e', 'r', 'o'};
@@ -191,22 +212,104 @@ int main(void) {
         r = swkbd_show(&str, arg, stub);
         unsetenv("DM_KBD");
         CHECK(strstr(g_log, "swkbd: title"), "the keyboard is logged");
-        CHECK(!strstr(g_log, "Secret"), "the text is in the log (way %d): %s", way, g_log);
+        CHECK(!strstr(g_log, "Old") && !strstr(g_log, "Typed") && !strstr(g_log, "Secret"), "the text is in the log (way %d): %s", way, g_log);
         CHECK(way == 1 ? r == 0x29F : r == 0 && !strcmp((char *)sbuf, "TypedSecret"), "the game still gets the text (way %d)", way);
     }
-    unsigned (*ikb_init)(void *, void *) = hook("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv");
-    void (*ikb_enter)(void *, void (*)(const uint16_t *)) = hook("_ZN2nn5swkbd14InlineKeyboard23SetDecidedEnterCallbackEPFvPKNS0_15DecidedEnterArgEE");
-    void (*ikb_appear)(void *, const void *) = hook("_ZN2nn5swkbd14InlineKeyboard6AppearERKNS0_9AppearArgE");
-    int (*ikb_calc)(void *) = hook("_ZN2nn5swkbd14InlineKeyboard4CalcEv");
-    CHECK(ikb_init && ikb_enter && ikb_appear && ikb_calc, "the inline keyboard's take-overs are registered");
-    if (ikb_init && ikb_enter && ikb_appear && ikb_calc) {
-        static int kb; g_log[0] = 0; entered[0] = 0;
-        ikb_init(&kb, NULL); ikb_enter(&kb, on_enter); ikb_appear(&kb, NULL);
-        setenv("DM_KBD", "TypedSecret", 1); ikb_calc(&kb); unsetenv("DM_KBD");
-        CHECK(entered[0] == 'T' && entered[10] == 't' && !entered[11], "the inline keyboard still hands the text to the game");
-        CHECK(strstr(g_log, "OK"), "the inline keyboard is logged");
-        CHECK(!strstr(g_log, "Secret"), "the inline keyboard's text is in the log: %s", g_log);
-    }
+
+    printf("14 inline keyboard shows before delivering text and returning to ready\n");
+    unsigned (*init)(void *, void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard10InitializeEPv");
+    void (*set_enter)(void *, void (*)(const inline_enter_arg *)) = inline_hook("_ZN2nn5swkbd14InlineKeyboard23SetDecidedEnterCallbackEPFvPKNS0_15DecidedEnterArgEE");
+    void (*appear)(void *, const void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard6AppearERKNS0_9AppearArgE");
+    int (*calc)(void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard4CalcEv");
+    void (*finalize)(void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard8FinalizeEv");
+    CHECK(init && set_enter && appear && calc && finalize, "inline keyboard hooks are missing");
+    if (!init || !set_enter || !appear || !calc || !finalize) return 1;
+    char keyboard;
+    init(&keyboard, NULL);
+    set_enter(&keyboard, inline_enter);
+    CHECK(calc(&keyboard) == 1, "inline keyboard did not initialize to ready");
+    setenv("DM_KBD", "Kbd", 1);
+    appear(&keyboard, NULL);
+    CHECK(calc(&keyboard) == 3 && inline_enters == 0, "first Calc must report shown before accepting text");
+    CHECK(calc(&keyboard) == 1 && inline_enters == 1, "second Calc must accept text and return to ready");
+    CHECK(calc(&keyboard) == 1 && inline_enters == 1, "inline keyboard must deliver the text once");
+    finalize(&keyboard);
+
+    printf("15 Appear is answered with the starting text, cleared on close/Disappear/Initialize/Finalize, and passed to front_text_input\n");
+    void (*set_changed)(void *, void (*)(const inline_changed_arg *)) = inline_hook("_ZN2nn5swkbd14InlineKeyboard24SetChangedStringCallbackEPFvPKNS0_16ChangedStringArgEE");
+    void (*set_finished)(void *, void (*)(void)) = inline_hook("_ZN2nn5swkbd14InlineKeyboard27SetFinishedKeyboardCallbackEPFvvE");
+    void (*set_text)(void *, const void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard12SetInputTextERKNS0_9InputTextE");
+    void (*disappear)(void *) = inline_hook("_ZN2nn5swkbd14InlineKeyboard9DisappearEv");
+    CHECK(set_changed && set_finished && set_text && disappear, "inline keyboard changed-string / finished / SetInputText / Disappear hooks are missing");
+    if (!set_changed || !set_finished || !set_text || !disappear) return 1;
+    inline_enters = 0; inline_changes = 0; inline_finished = 0;
+    init(&keyboard, NULL);
+    set_enter(&keyboard, inline_enter);
+    set_changed(&keyboard, inline_changed);
+    set_finished(&keyboard, inline_on_finished);
+    calc(&keyboard);
+    appear(&keyboard, NULL);   // no SetInputText: GRID Autosport v0 opens an empty name this way
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 0 && inline_changed_seen[0].cursor == 0, "Appear's answer must be an empty changed-string call on the shown Calc");
+    CHECK(calc(&keyboard) == 1 && inline_changes == 2 && inline_changed_seen[1].length == 3 && inline_changed_seen[1].cursor == 3 && inline_enters == 1, "the typed text must follow in a second changed-string call");
+    CHECK(calc(&keyboard) == 1 && inline_changes == 2, "Appear must be answered once");
+    static const uint16_t hi[502] = {'H', 'i', 0};   // an InputText: the text inline
+    inline_changes = 0;
+    set_text(&keyboard, hi);
+    appear(&keyboard, NULL);
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 2 && inline_changed_seen[0].cursor == 2 && inline_changed_seen[0].str[0] == 'H' && inline_changed_seen[0].str[1] == 'i', "Appear's answer must hold the text SetInputText set");
+    CHECK(calc(&keyboard) == 1 && inline_changes == 2, "second Calc must finish the prompt");
+    inline_changes = 0;
+    appear(&keyboard, NULL);   // same resident keyboard, next prompt without SetInputText
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 0, "closing a prompt must clear the previous SetInputText");
+    calc(&keyboard);
+    inline_changes = 0; inline_finished = 0;
+    set_text(&keyboard, hi);
+    appear(&keyboard, NULL);
+    disappear(&keyboard);
+    CHECK(calc(&keyboard) == 1 && inline_finished == 1 && inline_changes == 0, "Disappear before Calc must suppress Appear's echo");
+    appear(&keyboard, NULL);
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 0, "Disappear must clear the text SetInputText set");
+    calc(&keyboard);
+    set_text(&keyboard, hi);
+    init(&keyboard, NULL); inline_changes = 0;
+    appear(&keyboard, NULL);
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 0, "Initialize must clear the text SetInputText set");
+    calc(&keyboard);
+    set_text(&keyboard, hi);
+    finalize(&keyboard);
+    char keyboard2;
+    set_enter(&keyboard2, inline_enter); set_changed(&keyboard2, inline_changed); inline_changes = 0;
+    appear(&keyboard2, NULL);   // reuses freed slot without calling Initialize first
+    CHECK(calc(&keyboard2) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 0, "Finalize must clear the slot's SetInputText");
+    calc(&keyboard2);
+    finalize(&keyboard2);
+    unsetenv("DM_KBD");
+    init(&keyboard, NULL); set_enter(&keyboard, inline_enter); set_changed(&keyboard, inline_changed);
+    calc(&keyboard);
+    front_reply = "Kbd"; front_calls = 0; front_init[0] = 0; inline_changes = 0;
+    set_text(&keyboard, hi);
+    appear(&keyboard, NULL);
+    CHECK(calc(&keyboard) == 3 && inline_changes == 1 && inline_changed_seen[0].length == 2, "shown Calc must echo SetInputText before front_text_input");
+    CHECK(calc(&keyboard) == 1 && front_calls == 1 && !strcmp(front_init, "Hi"), "front_text_input must receive SetInputText as its initial text");
+    front_calls = 0; front_init[0] = 0; inline_changes = 0;
+    appear(&keyboard, NULL);
+    calc(&keyboard);
+    CHECK(calc(&keyboard) == 1 && front_calls == 1 && front_init[0] == 0, "front_text_input must start empty on the next Appear without SetInputText");
+    front_reply = NULL;
+    finalize(&keyboard);
+
+    g_log[0] = 0; entered[0] = 0;
+    init(&keyboard, NULL);
+    set_enter(&keyboard, on_enter);
+    setenv("DM_KBD", "TypedSecret", 1);
+    appear(&keyboard, NULL);
+    int shown = calc(&keyboard), ready = calc(&keyboard);
+    CHECK(shown == 3 && ready == 1, "the inline keyboard returned to ready");
+    unsetenv("DM_KBD");
+    finalize(&keyboard);
+    CHECK(entered[0] == 'T' && entered[10] == 't' && !entered[11], "the inline keyboard still hands the text to the game");
+    CHECK(strstr(g_log, "OK"), "the inline keyboard is logged");
+    CHECK(!strstr(g_log, "Typed") && !strstr(g_log, "Secret"), "the inline keyboard's text is in the log: %s", g_log);
 
     printf("%s: %d/%d\n", fails ? "FAILED" : "all passed", checks - fails, checks);
     return fails != 0;

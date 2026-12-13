@@ -22,8 +22,15 @@ HLE_FORCE("_ZN2nn7friends12AsyncContext14GetSystemEventEPNS_2os11SystemEventE", 
 }
 HLE_FORCE_WAIT("_ZNK2nn7friends12AsyncContext9GetResultEv", "actual friends request result", Result, h_fr_AcResult, const void *self) { return dm_nextendo_async_result((void *)self); }
 // Lists / profiles / play history
-HLE_FORCE_WAIT("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendEiiRKNS0_12FriendFilterE", "real provider friend snapshot in the verified SDK object layout", Result, h_fr_GetFriendList, int *count, void *out, int off, int n, const void *filt) {
-    return dm_nextendo_friends_list(count,out,NULL,off,n,filt,false);
+// Horizon's GetFriendList reads the local friend cache offline and succeeds with zero entries when the user has no friends.
+// Double Dragon & Kunio-kun: Retro Brawler Bundle aborts on a failed GetFriendList during start-up (main+0x3439674, main+0x3439728).
+static Result friend_objects(int *count, void *out, const void *uid, int off, int n, const void *filter) {
+    if (dm_net_nextendo_enabled()) return dm_nextendo_friends_list(count, out, uid, off, n, filter, false);
+    if (count) *count = 0;
+    return RES_OK;
+}
+HLE_FORCE_WAIT("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendEiiRKNS0_12FriendFilterE", "local friend list when offline, provider snapshot in Nextendo", Result, h_fr_GetFriendList, int *count, void *out, int off, int n, const void *filt) {
+    return friend_objects(count, out, NULL, off, n, filt);
 }
 HLE_FORCE("_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextE", "friend list (cut): the request fails at once", Result, h_fr_ListEnsureNoUid, void *ctx) { (void)ctx; return RES_FAIL; }
 HLE_FORCE("_ZN2nn7friends27CheckFriendListAvailabilityEPb", "friend list unavailable (cut)", Result, h_fr_ListAvailNoUid, uint8_t *out) { if (out) *out = 0; return RES_OK; }
@@ -133,6 +140,6 @@ HLE_FORCE_WAIT("_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextERK
     return dm_nextendo_async_execute(ctx,dm_nextendo_friends_ensure,uid);
 }
 
-HLE_FORCE_WAIT("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE", "real provider friend snapshot for the selected local user", Result, h_fr_GetFriendListUid, int *count,void *out,const void *uid,int off,int n,const void *filter) { return dm_nextendo_friends_list(count,out,uid,off,n,filter,false); }
+HLE_FORCE_WAIT("_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE", "local or Nextendo friend list for the selected user", Result, h_fr_GetFriendListUid, int *count,void *out,const void *uid,int off,int n,const void *filter) { return friend_objects(count, out, uid, off, n, filter); }
 HLE_FORCE("_ZN2nn7friends28DeclareOpenOnlinePlaySessionEv", "online play session unavailable (cut)", Result, h_fr_OpenSessionNoUid, void) { return RES_FAIL; }
 HLE_FORCE("_ZN2nn7friends29DeclareCloseOnlinePlaySessionEv", "online play session unavailable (cut)", Result, h_fr_CloseSessionNoUid, void) { return RES_FAIL; }

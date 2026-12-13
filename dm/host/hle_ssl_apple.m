@@ -163,8 +163,9 @@ uint32_t dm_ssl_context_create(void *object, unsigned version) { @autoreleasepoo
     // A context is a session of the console's own ssl service, so Create works with no network: only a connection needs one. DRAGON QUEST BUILDERS 2 ends its startup when Create fails
     // (main+0x861260). Offline it is kept nowhere, so whatever would use it (ImportServerPki, Connection::Create, ...) fails as it does with no context
     if (!enabled()) return 0;
-    unsigned protocols = version & 0xff; if (!(protocols & (1 | 8 | 16 | 32)) || (protocols & ~(1u | 8u | 16u | 32u | 64u))) return DM_SSL_FAIL;
-    DmTlsContext *c = [DmTlsContext new]; if (!c) return DM_SSL_FAIL; c.version = version; c.lock = [NSLock new]; c.anchors = [NSMutableDictionary new];
+    unsigned protocols = version & 0xffffu;   // only the upper 16 bits hold the SDK API version
+    if (!(protocols & (1 | 8 | 16 | 32)) || (protocols & ~(1u | 8u | 16u | 32u | 64u))) return DM_SSL_FAIL;
+    DmTlsContext *c = [DmTlsContext new]; if (!c) return DM_SSL_FAIL; c.version = protocols; c.lock = [NSLock new]; c.anchors = [NSMutableDictionary new];
     pthread_once(&once, initialize_registry); pthread_mutex_lock(&registry);
     if (contexts[key(object)] || contexts.count >= 64) { pthread_mutex_unlock(&registry); return DM_SSL_FAIL; }
     c.identifier = ++nextIdentifier; contexts[key(object)] = c; pthread_mutex_unlock(&registry); return 0;
@@ -469,7 +470,7 @@ static uint32_t prepare(DmTlsConnection *c, OSStatus *native) {
     if (!c.peerName.length) return error(c, DM_SSL_FAIL);
     if (c->tls) return 0;
     c->tls = SSLCreateContext(kCFAllocatorDefault, kSSLClientSide, kSSLStreamType); if (!c->tls) return error(c, DM_SSL_FAIL);
-    SSLProtocol min = kTLSProtocol1, max = kTLSProtocol12; unsigned v = c.context.version & 0xff;
+    SSLProtocol min = kTLSProtocol1, max = kTLSProtocol12; unsigned v = c.context.version;
     if (!(v & 1)) { min = v & 8 ? kTLSProtocol1 : v & 16 ? kTLSProtocol11 : kTLSProtocol12; max = v & (32 | 64) ? kTLSProtocol12 : v & 16 ? kTLSProtocol11 : kTLSProtocol1; }
     OSStatus s = SSLSetProtocolVersionMin(c->tls, min); if (!s) s = SSLSetProtocolVersionMax(c->tls, max);
     if (!s) s = SSLSetIOFuncs(c->tls, transport_read, transport_write);

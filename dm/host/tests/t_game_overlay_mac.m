@@ -132,7 +132,9 @@ static void avatars(NSString *out, NSRect bounds, NSDictionary *sample) {
                 [NSColor.whiteColor setFill]; NSRectFill(NSInsetRect(rect,wide ? 120 : 0,0));
                 return YES;
             }];
-        NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:fixture.TIFFRepresentation];
+        NSData *tiff = fixture.TIFFRepresentation;
+        assert(tiff);
+        NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:tiff];
         NSString *avatar = [[bitmap representationUsingType:NSBitmapImageFileTypeJPEG properties:@{}] base64EncodedStringWithOptions:0];
         assert(avatar.length && avatar.length<=131072);
         d[@"social"] = ov_social([NSJSONSerialization dataWithJSONObject:@{
@@ -214,7 +216,8 @@ int main(void) {
         NSView *smallView = ov_view(smallBounds,small,@{@"actions":@[@"Resume",@"Quit"]},ov_theme(nil),^(NSInteger a,NSInteger i) { (void)a; (void)i; });
         for (NSView *child in smallView.subviews) if ([child isKindOfClass:NSButton.class]) {
             assert(NSContainsRect(smallBounds,child.frame));
-            assert((![@[@"Profile",@"Friends",@"Achievements",@"Return to Arcane"] containsObject:child.accessibilityLabel]));
+            NSString *label = child.accessibilityLabel;
+            assert((!label || ![@[@"Profile",@"Friends",@"Achievements",@"Return to Arcane"] containsObject:label]));
         }
         const char *out = getenv("DM_OVERLAY_TEST_SCREENS"), *assets = getenv("DM_OVERLAY_TEST_ASSETS");
         NSRect bounds = NSMakeRect(0,0,1600,900);

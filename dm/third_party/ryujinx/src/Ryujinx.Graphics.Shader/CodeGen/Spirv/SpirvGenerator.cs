@@ -147,11 +147,6 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
             Declarations.DeclareAll(context, info);
 
-            if (context.Properties.SparseStorageBuffers.Count != 0)
-            {
-                context.SparseStorageLookup = Instructions.GenerateSparseStorageLookup(context);
-            }
-
             for (int funcIndex = 0; funcIndex < info.Functions.Count; funcIndex++)
             {
                 StructuredFunction function = info.Functions[funcIndex];
@@ -183,6 +178,8 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 Generate(context, info, funcIndex);
             }
 
+            Instructions.EmitSparseStorageHelpers(context);
+
             byte[] result = context.Generate();
 
             lock (_poolLock)
@@ -207,19 +204,6 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             context.EnterBlock(function.MainBlock);
 
             Declarations.DeclareLocals(context, function);
-
-            if (funcIndex == 0 && context.IndexedFragmentInputs != null)
-            {
-                SpvInstruction[] loaded = new SpvInstruction[context.IndexedFragmentInputs.Length];
-
-                for (int i = 0; i < loaded.Length; i++)
-                {
-                    loaded[i] = context.Load(context.IndexedFragmentInputElemType, context.IndexedFragmentInputs[i]);
-                }
-
-                SpvInstruction composite = context.CompositeConstruct(context.IndexedFragmentInputArrayType, loaded);
-                context.Store(context.IndexedFragmentInputArray, composite);
-            }
 
             Generate(context, function.MainBlock);
 

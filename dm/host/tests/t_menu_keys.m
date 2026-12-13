@@ -27,6 +27,7 @@ static NSEvent *event(const void *uchr, int key, NSEventModifierFlags mods, BOOL
 // The key pressed as front_mac.m's key monitor deals with it: what ran, or nil
 static NSString *press(NSMenu *bar, const void *uchr, int key, NSEventModifierFlags mods, BOOL repeat) {
     NSEvent *e = event(uchr, key, mods, repeat);
+    assert(e);
     fired = nil;
 #ifndef MK_APPKIT_ONLY
     if (mk_key(bar, e, uchr)) return fired;

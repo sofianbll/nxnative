@@ -181,14 +181,23 @@ static void async_tests(void) {
 + (BOOL)canInitWithRequest:(NSURLRequest *)request { return [request.URL.host isEqual:@"login.test"]; }
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
 - (void)startLoading {
-    NSString *path = self.request.URL.path;
+    NSURL *url = self.request.URL;
+    assert(url);
+    NSString *path = url.path;
     if ([path isEqual:@"/stall"]) return;
     BOOL declared = [path isEqual:@"/declared"], streamed = [path isEqual:@"/streamed"];
-    NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+    NSHTTPURLResponse *reply = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
         headerFields:declared ? @{@"Content-Length": @(kNxReplyMax + 1).stringValue} : @{}];
+    assert(reply);
     [self.client URLProtocol:self didReceiveResponse:reply cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-    [self.client URLProtocol:self didLoadData:[@"{\"ok\":true}" dataUsingEncoding:NSUTF8StringEncoding]];
-    if (streamed) [self.client URLProtocol:self didLoadData:[NSMutableData dataWithLength:kNxReplyMax]];
+    NSData *body = [@"{\"ok\":true}" dataUsingEncoding:NSUTF8StringEncoding];
+    assert(body);
+    [self.client URLProtocol:self didLoadData:body];
+    if (streamed) {
+        NSMutableData *chunk = [NSMutableData dataWithLength:kNxReplyMax];
+        assert(chunk);
+        [self.client URLProtocol:self didLoadData:chunk];
+    }
     [self.client URLProtocolDidFinishLoading:self];
 }
 - (void)stopLoading {}

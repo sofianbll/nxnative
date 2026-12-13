@@ -134,7 +134,7 @@ def info_plist(a, minos, icon):
          'NSBluetoothAlwaysUsageDescription': 'Connect Switch 2 Joy-Con and Pro Controllers over Bluetooth.',
          'LSApplicationCategoryType': a.category or 'public.app-category.games', 'LSSupportsGameMode': False, 'DMTitleID': a.title_id.upper(), 'DMRomfsMarker': a.marker or '', 'DMLanguage': a.lang or 'en-US', 'DMSaveSyncChoice': 1}
     if icon: p['CFBundleIconFile'] = 'AppIcon'
-    if getattr(a, 'prewarm_upload_url', None) and Path(a.msl).name not in ('vk', 'gl'):
+    if getattr(a, 'prewarm_upload_url', None) and a.msl and Path(a.msl).name not in ('vk', 'gl'):
         p['DMPrewarmUploadURL'] = a.prewarm_upload_url
     if a.settings:
         p['DMSettings'] = []   # Arcane uses its presence to detect saved choices; the rules live only in launcher.json
@@ -373,8 +373,8 @@ def selected_inputs(a):
     for p in mods:
         if p.name.endswith('.patched.bin') and not p.with_name(p.name.removesuffix('.patched.bin') + '.fixups.tsv').is_file():
             raise SystemExit(f'no rewriter fixups for {p}')
-    msls = msl_inputs(a.msl)
-    if not msls: raise SystemExit(f'no shader libraries at {a.msl}')
+    msls = msl_inputs(a.msl) if a.msl else []
+    if a.msl and not msls: raise SystemExit(f'no shader libraries at {a.msl}')
     pso = sorted({p for pat in PSO_FILES for p in Path(a.pso).glob(pat) if not detritus(p.name)}) if a.pso else []
     if a.pso and (not any(p.suffix == '.mtl4a' for p in pso) or not (Path(a.pso) / 'prebuilt.tsv').is_file()):
         raise SystemExit(f'no pipeline archive with its prebuilt.tsv in {a.pso}')
@@ -469,7 +469,10 @@ def copy_runtime(python, sources, destination):
 def pack(a):
     out = Path(a.out).resolve()
     if out.suffix != '.app': raise SystemExit(f'the output must end in .app: {out}')
-    key_file, set_aside = out.with_name(out.name + '.key'), out.with_name(out.name + '.key.replaced')
+    key_file = Path(a.key).resolve() if getattr(a, 'key', None) else out.with_name(out.name + '.key')
+    if key_file.is_relative_to(out): raise SystemExit('--key must be outside the app')
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    set_aside = key_file.with_name(key_file.name + '.replaced')
     try:
         previous = json.loads(key_file.read_text())
     except (OSError, ValueError): previous = None
@@ -489,13 +492,13 @@ def pack(a):
         for name in ('out', 'host', 'patched', 'romfs', 'msl', 'tables', 'font', 'aoc', 'pso', 'pso_pairs', 'env_file', 'settings', 'icon', 'html', 'control_nacp', 'game_mods', 'nextendo_services'):
             if getattr(a, name, None): setattr(a, name, str(Path(getattr(a, name)).resolve()))
         mods, msls, pso, tables, pairs, fonts, variant, services, files = selected_inputs(a)
-        gls = supplemental_gl(a.msl, a.tables)
+        gls = supplemental_gl(a.msl, a.tables) if a.msl else []
         files += gls
         runtime_python = getattr(a, 'runtime_python', None)
         runtime = []
         if runtime_python:
             runtime_python = Path(runtime_python).resolve()
-            if not is_chain_library(Path(a.msl)) or not (runtime_python / 'bin/python3').is_file():
+            if not a.msl or not is_chain_library(Path(a.msl)) or not (runtime_python / 'bin/python3').is_file():
                 raise SystemExit('--runtime-python requires NVN shader libraries and a relocatable Python with bin/python3')
             if a.program:
                 raise SystemExit('the bundled shader compiler currently supports single-program apps')
@@ -511,8 +514,8 @@ def pack(a):
             n, patched, prom, pmsl, ptab, phtml = row.split('\t')
             pa = argparse.Namespace(**{**vars(a), 'patched': patched, 'romfs': prom, 'msl': pmsl, 'tables': ptab, 'pso': None, 'pso_pairs': None, 'nextendo_services': None, 'aoc': None, 'marker': None})
             pmods, pmsls, _, ptables, _, _, _, _, pfiles = selected_inputs(pa)
-            pgls = supplemental_gl(pmsl, ptab)
-            programs.append((n, Path(prom), Path(pmsl), Path(phtml), pmods, pmsls, ptables, pgls)); files += pfiles + pgls
+            pgls = supplemental_gl(pmsl, ptab) if pmsl else []
+            programs.append((n, Path(prom), Path(pmsl) if pmsl else None, Path(phtml), pmods, pmsls, ptables, pgls)); files += pfiles + pgls
         clang = Path(run(['xcrun', '--find', 'clang']).strip()).resolve()
         swiftc = Path(run(['xcrun', '--find', 'swiftc']).strip())   # not resolved: the driver is a link to swift-frontend, which acts by its name
         sdk = Path(run(['xcrun', '--sdk', 'macosx', '--show-sdk-path']).strip()).resolve()
@@ -528,7 +531,7 @@ def pack(a):
             return [['.', *as_packed([p, *rows[0][1:]], last.get(p), moved)[1:]]] if Path(p).is_file() and len(rows) == 1 else rows
         romfs_rows = tree(a.romfs)
         commit = source_commit()   # The reuse key and Info.plist name the same checkout snapshot.
-        inputs = {'options': vars(a), 'source_commit': commit, 'files': [as_packed(file_row(p, True), last.get(str(p)), moved) if p in large else file_row(p) for p in files + sources],
+        inputs = {'options': {k: v for k, v in vars(a).items() if k != 'key'}, 'source_commit': commit, 'files': [as_packed(file_row(p, True), last.get(str(p)), moved) if p in large else file_row(p) for p in files + sources],
                   'trees': [(p, romfs_rows if p == a.romfs else inventory(Path(p))) for p in (a.romfs, a.aoc, a.html, a.game_mods, str(Path(a.patched) / 'codemods'), str(Path(a.romfs).parent / PROGRAM_ROMFS), *(str(x[1]) for x in programs), *(str(x[3]) for x in programs)) if p and Path(p).exists()],
                   'runtime_python': inventory(runtime_python) if runtime_python else None,
                   'tools': [[str(c), c.stat().st_mode, c.stat().st_size, c.stat().st_mtime_ns, c.stat().st_ctime_ns, run([c, '--version']).strip()] for c in (clang, swiftc)] + [
@@ -552,13 +555,13 @@ def pack(a):
     shutil.rmtree(tmp, ignore_errors=True)
     c = tmp / 'Contents'; mac, res = c / 'MacOS', c / 'Resources'; dm = res / 'dm'
     for d in (mac, dm / 'font'): d.mkdir(parents=True)
-    romfs, msl, aoc = Path(a.romfs), Path(a.msl), Path(a.aoc) if a.aoc else None
+    romfs, msl, aoc = Path(a.romfs), Path(a.msl) if a.msl else None, Path(a.aoc) if a.aoc else None
     # each source is probed on its own, as they may lie on different volumes; cp -c copies what it cannot clone, so a probe decides only the free-space check and the step line
     sib = romfs.parent / PROGRAM_ROMFS   # the RomFS of the application's other programs, beside this one's where the host mounts them by program index (hle_fs.c; scripts/pack_nup.py)
     code = Path(a.patched) / 'codemods'
     trees = {'romfs': romfs, 'aoc': aoc, 'programs': sib if sib.is_dir() else None, 'code': code if code.is_dir() else None, 'mod_meta': Path(a.game_mods) if a.game_mods else None}
     lists = {'mods': mods, 'msl': msls, 'gl': gls, 'pso': pso, 'nextendo': variant}
-    clone = {k: bool(d) and can_clone(d, res) for k, d in trees.items()} | {k: bool(ps) and can_clone(ps[0], res) for k, ps in lists.items() if k != 'msl' or not is_chain_library(msl)}
+    clone = {k: bool(d) and can_clone(d, res) for k, d in trees.items()} | {k: bool(ps) and can_clone(ps[0], res) for k, ps in lists.items() if k != 'msl' or (msl and not is_chain_library(msl))}
     clone.setdefault('msl', False)   # copy_msl rewrites NVN libraries
     extra = [Path(p) for p in (a.host, a.env_file, a.settings, a.control_nacp, pairs) if p]
     need = sum(p.stat().st_size for p in extra) + copy_bytes(tables + fonts, False)
@@ -566,7 +569,7 @@ def pack(a):
     need += sum(tree_bytes(trees[k]) for k in ('code', 'mod_meta') if trees[k] and not clone[k])
     if a.html and Path(a.html).is_dir(): need += tree_bytes(Path(a.html))
     if runtime: need += tree_bytes(runtime_python) + copy_bytes(runtime, False)
-    msl_dst = res / 'msl' / (a.msl_name or shader_lib.name_of(msl))
+    msl_name = (a.msl_name or shader_lib.name_of(msl)) if msl else ''
     old_app = out if out.is_dir() else None
     took = {f[0]: f[1:] for f in inputs['files']}   # what the app's key took of each selected file
     common = [DATA_FORMAT, a.sign, str(codesign), digest(codesign), a.bundle_id or a.title_id]
@@ -588,27 +591,29 @@ def pack(a):
                 fill(target); fresh.append(b)
             link.parent.mkdir(parents=True, exist_ok=True); link.symlink_to(os.path.relpath(target, link.parent))
         return place
-    image = msls[0] if is_chain_library(msl) and len(msls) == 1 and msls[0].suffix == '.img' else None   # an NVN game's library as one file: the app's is another file, cut from it
-    pmsl_clone = {n: not is_chain_library(pmsl) and can_clone(pmsls[0], res) for n, _, pmsl, _, _, pmsls, _, _ in programs}
+    image = msls[0] if msl and is_chain_library(msl) and len(msls) == 1 and msls[0].suffix == '.img' else None   # an NVN game's library as one file: the app's is another file, cut from it
+    pmsl_clone = {n: bool(pmsls) and not is_chain_library(pmsl) and can_clone(pmsls[0], res) for n, _, pmsl, _, _, pmsls, _, _ in programs}
     pgl_clone = {n: bool(pgls) and can_clone(pgls[0], res) for n, *_, pgls in programs}
     read = {}   # its SHA-256, for the record (as_packed): read on a thread of its own while the app's file is written
     def fill_msl(d):   # the libraries of every program: msl/<library>, msl/p<N>/<library>
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             whole = pool.submit(digest, image) if image else None
-            d.mkdir(parents=True); copy_msl(msl, msls, d / msl_dst.name, clone['msl'])
+            d.mkdir(parents=True)
+            if msl: copy_msl(msl, msls, d / msl_name, clone['msl'])
             if whole: read[str(image)] = whole.result()
         if gls: copy_msl(gls[0].parent, gls, d / 'gl', clone['gl'])
         for n, _, pmsl, _, _, pmsls, _, pgls in programs:
+            if not pmsl: continue
             program_dir = d / f'p{n}'
             program_dir.mkdir()
             copy_msl(pmsl, pmsls, program_dir / shader_lib.name_of(pmsl), pmsl_clone[n])
             if pgls: copy_msl(pgls[0].parent, pgls, program_dir / 'gl', pgl_clone[n])
     lib_code = [digest(Path(shader_lib.__file__)), digest(Path(rfs.__file__))]   # what writes a chain library's one file
-    program_lib_keys = [(n, shader_lib.name_of(pmsl), [took[str(p)] for p in pmsls + pgls]) for n, _, pmsl, _, _, pmsls, _, pgls in programs]
+    program_lib_keys = [(n, shader_lib.name_of(pmsl), [took[str(p)] for p in pmsls + pgls]) for n, _, pmsl, _, _, pmsls, _, pgls in programs if pmsl]
     def shader_bytes():
-        return (msl_bytes(msl, msls, clone['msl']) + copy_bytes(gls, clone['gl'])
-                + sum(msl_bytes(pmsl, pmsls, pmsl_clone[n]) + copy_bytes(pgls, pgl_clone[n]) for n, _, pmsl, _, _, pmsls, _, pgls in programs))
-    place_msl = plan_data('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_dst.name, [took[str(p)] for p in msls + gls], program_lib_keys], shader_bytes, fill_msl)
+        return ((msl_bytes(msl, msls, clone['msl']) if msl else 0) + copy_bytes(gls, clone['gl'])
+                + sum(msl_bytes(pmsl, pmsls, pmsl_clone[n]) + copy_bytes(pgls, pgl_clone[n]) for n, _, pmsl, _, _, pmsls, _, pgls in programs if pmsl))
+    place_msl = plan_data('ShaderLibraries', 'msl', 'shader libraries', [lib_code, msl_name, [took[str(p)] for p in msls + gls], program_lib_keys], shader_bytes, fill_msl) if msl or program_lib_keys else None
     place_aoc = plan_data('AddOnContent', 'aoc', 'add-on content', inventory(aoc), lambda: 0 if clone['aoc'] else tree_bytes(aoc), lambda d: copy([aoc], d, clone['aoc'])) if aoc else None
     place_pso = plan_data('PipelineArchive', 'pso', 'pipeline archive', [took[str(p)] for p in pso], lambda: copy_bytes(pso, clone['pso']),
                           lambda d: (d.mkdir(parents=True), copy(pso, d, clone['pso']))) if pso else None
@@ -678,7 +683,7 @@ def pack(a):
     if nso_syms.audio_input_capable(mods + [module for program in programs for module in program[4]]):
         info['NSMicrophoneUsageDescription'] = f'{a.name} uses the microphone for in-game audio input.'
     if commit: info['DMCommit'] = commit
-    if msl_dst.name.startswith('b-'): info['DMChain'] = msl_dst.name[2:]   # the library chain the app carries (a Vulkan or GL game's vk / gl has none)
+    if msl_name.startswith('b-'): info['DMChain'] = msl_name[2:]   # only NVN has a translation chain
     (c / 'Info.plist').write_bytes(plistlib.dumps(info))
     (c / 'PkgInfo').write_text('APPL????')
     step(f'signing ({"ad-hoc" if a.sign == "-" else a.sign})'); sign(tmp, a.sign, codesign, fresh)   # a new data bundle is read whole once; the app's signature then takes its hash
@@ -686,14 +691,14 @@ def pack(a):
     replace_app(tmp, out)
     # The large inputs as the keys took them, each with the SHA-256 of its bytes where one is known (as_packed): the app's copy's for a clone (the RomFS image, the pipeline
     # archive's files), the library image's read above, or kept from the last record when its bundle was cloned
-    sealed, sources = seals(out), {}
+    sealed, packed_sources = seals(out), {}
     def note(path, row, sha):
-        if sha: sources[str(path)] = {'row': row, 'ctime': moved.get(str(path), row[4]), 'sha256': sha}
+        if sha: packed_sources[str(path)] = {'row': row, 'ctime': moved.get(str(path), row[4]), 'sha256': sha}
     bundled = lambda name, rel: sealed.get(str(data_bundle(Path('Contents'), name) / 'Contents/Resources' / rel))
     if romfs.is_file(): note(romfs, [str(romfs), *romfs_rows[0][1:]], bundled('GameData', rtop))
     for f in pso: note(f, [str(f), *took[str(f)]], bundled('PipelineArchive', f'pso/{f.name}'))
     if image: note(image, [str(image), *took[str(image)]], read.get(str(image)) or (last.get(str(image)) or {}).get('sha256'))
-    try: write_key(key_file, {'inputs': key, 'data': data, 'app': inventory(out), 'seals': sealed, 'sources': sources})
+    try: write_key(key_file, {'inputs': key, 'data': data, 'app': inventory(out), 'seals': sealed, 'sources': packed_sources})
     except BaseException:
         if had_old: replace_app(tmp, out)
         else: out.rename(tmp)
@@ -709,7 +714,8 @@ def parse(argv):
     ap.add_argument('--host', required=True, help='the Mac host built for the profile')
     ap.add_argument('--patched', required=True, help='the rewritten modules (patch_nso.py output)')
     ap.add_argument('--romfs', required=True, help='the RomFS of the packed version')
-    ap.add_argument('--msl', required=True, help='the Mac shader libraries: <shader>/cache/b-<chain>, or a Vulkan or GL game\'s <shader>/vk or gl')
+    ap.add_argument('--msl', required=True, help='the Mac shader libraries: <shader>/cache/b-<chain>, <shader>/vk or gl, or an empty string for a shaderless program')
+    ap.add_argument('--key', help='reuse record outside the app; default: <out.app>.key')
     ap.add_argument('--msl-name', help='its folder name in the app (default: its own)')
     ap.add_argument('--tables', required=True, help='the game profile folder (shader_map.tsv and the tables beside it)')
     ap.add_argument('--runtime-python', help='bundle the NVN shader compiler with this relocatable Python installation')

@@ -76,6 +76,25 @@ class Scan(Base):
         d = self.dump.parent / 'alone'; version(d / 'base')
         self.assertEqual(pack_dump.scan(d), (TID, {}, {}))
 
+    def test_whole_switch_2_update_uses_its_program_and_the_base_dlc(self):
+        d = self.dump.parent / 'edition'
+        owner = TID - (3 << 56)
+        update = d / f'updates/{VER}'
+        version(d / 'base', tid=owner)
+        version(update, tid=TID)
+        dlc = owner + 0x1001
+        content = d / f'dlc/{dlc:016x}/romfs'
+        content.mkdir(parents=True)
+        pid, family = nsp.scan_dump(d)
+        self.assertEqual(pid, TID)
+        self.assertEqual(nsp.nsp_versions(family), {f'v{VER}': update})
+        self.assertEqual(family['aoc_base'], owner + 0x1000)
+        self.assertEqual(family['dlc'], [(dlc, None, content)])
+        pid, family = nsp.scan_dump(d, package='v0')
+        self.assertEqual((pid, nsp.nsp_versions(family)), (owner, {'v0': None}))
+        (update / 'exefs/main.npdm').write_bytes(npdm(TID + 0x2000))
+        with self.assertRaisesRegex(nsp.BuildError, 'the base is'): nsp.scan_dump(d)
+
     def test_update_romfs_alone(self):   # the update's RomFS is whole, so a dump may leave the base's out; only packing the base itself then fails
         d = self.dump.parent / 'slim'; version(d / 'base'); version(d / f'updates/{VER}', main=b'new code', marker='new')
         shutil.rmtree(d / 'base/romfs')
@@ -493,7 +512,7 @@ class Main(Base):
             def fake_kept(app_path, work):
                 kept_calls.append(app_path)
                 out = work / 'kept-icon.png'; out.write_bytes(b'kept-png'); return out
-            def fake_say_game(app, name, version, bundle_id, out, icon):
+            def fake_say_game(app, name, version, bundle_id, out, icon, build=None):
                 game_events.append((out, icon))
             src_stub = {'graphics': ('vulkan', 'Vulkan'), 'glslc_capture': (False, ''), 'vk_capture': (False, ''),
                         'gl_capture': (False, ''), 'gl_fixed': (False, ''), 'ue_decode': (False, ''),
@@ -538,6 +557,74 @@ class Main(Base):
         events, said, kept_calls = run_to_say_game(in_programs=True)
         self.assertEqual(kept_calls, [])
         self.assertEqual(events, [])
+
+    def test_mac_app_last_build_omits_generated_kept_icon_but_keeps_user_fallback(self):
+        out_app = self.dump.parent / 'Game.app'
+        (out_app / 'Contents/MacOS').mkdir(parents=True)
+        (out_app / 'Contents/MacOS/dmhost').write_bytes(b'host')
+        (out_app / 'Contents/Resources').mkdir(parents=True)
+        (out_app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIconFile': 'AppIcon'}))
+        (out_app / 'Contents/Resources/AppIcon.icns').write_bytes(b'old-icns')
+        named_kept = self.dump.parent / 'kept-icon.png'; named_kept.write_bytes(b'spare')
+
+        def run_to_save(*opts):
+            args = nsp.parse_args([str(self.dump), '--platform', 'mac-app', '-o', str(out_app), *opts])
+            saved = []
+            def fake_extract(ex, ver, src, app, total=None):
+                d = ex / ver; (d / 'ExeFS').mkdir(parents=True, exist_ok=True); (d / 'RomFS').mkdir(exist_ok=True)
+                (d / 'icon.jpg').unlink(missing_ok=True)
+                return d
+            def fake_kept(app_path, work):
+                out = work / 'kept-icon.png'; out.write_bytes(b'kept-png'); return out
+            def fake_save_last_build(*a, **kw):
+                saved.append(kw)
+            src_stub = {'graphics': ('vulkan', 'Vulkan'), 'glslc_capture': (False, ''), 'vk_capture': (False, ''),
+                        'gl_capture': (False, ''), 'gl_fixed': (False, ''), 'ue_decode': (False, ''),
+                        'oodle_packs': (False, ''), 'ue_legacy': (False, '')}
+            patches = [
+                mock.patch.object(nsp, 'find_repo', return_value=REPO),
+                mock.patch.object(nsp, 'WORK_DIR', ''),
+                mock.patch.object(nsp, 'PROD_KEYS', ''),
+                mock.patch.object(nsp, 'ICON', ''),
+                mock.patch.object(nsp, 'FALLBACK_ICON', ''),
+                mock.patch.object(nsp, 'apple_silicon', return_value=True),
+                mock.patch.object(nsp, 'check_native_python'),
+                mock.patch.object(nsp, 'check_prereqs'),
+                mock.patch.object(nsp, 'extract_dump', side_effect=fake_extract),
+                mock.patch.object(nsp, 'check_formats'),
+                mock.patch.object(nsp, 'check_versions_aarch64'),
+                mock.patch.object(nsp, 'build_mismatch', return_value=[]),
+                mock.patch.object(nsp, 'build_sources', return_value=src_stub),
+                mock.patch.object(nsp, 'extract_aoc', return_value=None),
+                mock.patch.object(nsp, 'kept_icon', side_effect=fake_kept),
+                mock.patch.object(nsp, 'say_game'),
+                mock.patch.object(nsp, 'say'),
+                mock.patch.object(nsp, 'rewrite', side_effect=lambda *a, **kw: a[6]),
+                mock.patch.object(nsp, 'chain_header'),
+                mock.patch.object(nsp, 'capture_nro', side_effect=lambda *a, **kw: a[7]),
+                mock.patch.object(nsp, 'build_vk_shaders', return_value=self.dump.parent / 'vk'),
+                mock.patch.object(nsp, 'uses_jit', return_value=False),
+                mock.patch.object(nsp, 'build_env_file', return_value=None),
+                mock.patch.object(nsp, 'packed_romfs', return_value=self.dump / 'base/romfs'),
+                mock.patch.object(nsp, 'other_programs', return_value={}),
+                mock.patch.object(nsp, 'mac_host', return_value=(out_app / 'Contents/MacOS/dmhost', self.dump.parent / 'font')),
+                mock.patch.object(nsp, 'mac_app'),
+                mock.patch.object(nsp, 'report_profile_status'),
+                mock.patch.object(nsp, 'save_last_build', side_effect=fake_save_last_build),
+                mock.patch.object(nsp, 'ask', side_effect=AssertionError('asked')),
+            ]
+            with nsp.contextlib.ExitStack() as stack:
+                for p in patches:
+                    stack.enter_context(p)
+                nsp.main(args)
+            return saved[0]
+
+        # Generated kept-icon.png inside the disposable work folder is never persisted as fallbackIconPath
+        kw_auto = run_to_save()
+        self.assertIsNone(kw_auto['fallback_icon_path'])
+        # User-supplied --fallback-icon (even if named kept-icon.png) IS persisted
+        kw_user = run_to_save('--fallback-icon', str(named_kept))
+        self.assertEqual(kw_user['fallback_icon_path'], named_kept.resolve())
 
     def test_packed_update_control_name_beats_base(self):
         out_app = self.dump.parent / 'Game.app'
