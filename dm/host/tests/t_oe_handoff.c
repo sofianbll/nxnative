@@ -1,10 +1,14 @@
 // A priority-44 guest waking a same-core priority-41 notification thread must return
 // when PopNotificationMessage blocks. The notification is produced only afterwards.
+#include "../dm.h"
+static void *test_guest_sym(const char *name);
+#define guest_sym test_guest_sym
 #include "../hle_thread.c"
 #ifndef HLE_OE_SOURCE
 #define HLE_OE_SOURCE "../hle_oe.c"
 #endif
 #include HLE_OE_SOURCE
+#undef guest_sym
 #include <assert.h>
 #include <unistd.h>
 
@@ -23,6 +27,35 @@ void dm_host_shutdown(const char *why) { (void)why; }
 static thr_t *worker;
 static uint32_t event_read;
 static _Atomic uint32_t received;
+static _Atomic int notification_waiting;
+
+typedef struct { uint32_t write, read; } test_event;
+static uint32_t create_event(void *p, int mode, int interprocess) {
+    assert(mode == 1 && interprocess);
+    uint64_t r[32] = {0};
+    assert(svc_thread(0x45, r) && !r[0]);
+    *(test_event *)p = (test_event){(uint32_t)r[1], (uint32_t)r[2]};
+    return 0;
+}
+static uint32_t writable_event(const void *p) { return ((const test_event *)p)->write; }
+static void wait_event(void *p) {
+    test_event *event = p;
+    uint64_t r[100] = {0, (uint64_t)&event->read, 1, (uint64_t)-1};
+    // Exercise the SDK wait's SVC gate and consume its auto-clear event.
+    thr_svc_enter(r, 0x100);
+    atomic_store(&notification_waiting, 1);
+    assert(svc_thread(0x18, r) && !r[0]);
+    thr_svc_leave();
+    r[0] = event->read;
+    assert(svc_thread(0x17, r));
+}
+static void *test_guest_sym(const char *name) {
+    if (!strcmp(name, "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb")) return create_event;
+    if (!strcmp(name, "_ZN2nn2os30GetWritableHandleOfSystemEventEPKNS0_15SystemEventTypeE")) return writable_event;
+    if (!strcmp(name, "_ZN2nn2os15WaitSystemEventEPNS0_15SystemEventTypeE")) return wait_event;
+    return NULL;
+}
+
 static void *notification_worker(void *arg) {
     (void)arg;
     pthread_setspecific(g_keythr, worker);
@@ -67,7 +100,7 @@ int main(void) {
     }
     r[0] = event_write; svc_thread(0x11, r);
     pthread_mutex_lock(&G);
-    assert(worker->native_wait == 1 && worker->nhand == 0 && !thr_runnable(worker));
+    assert(atomic_load(&notification_waiting) && worker->wkind == 4 && worker->nhand == 0 && !thr_runnable(worker));
     pthread_mutex_unlock(&G);
     assert(atomic_load(&received) == 0 && g_mqn == 0);
     // No fabricated startup message and no timeout: only the real producer releases the pop.
@@ -77,6 +110,6 @@ int main(void) {
     uint32_t msg = 999;
     assert(!h_oe_TryPopMsg(&msg) && msg == 999);
     r[0] = worker->handle; svc_thread(0x16, r); worker = NULL;
-    puts("PASS: native notification wait releases the same-core handoff; one real message delivered once; nested wait state balanced");
+    puts("PASS: SDK notification wait releases the same-core handoff; one real message delivered once; nested wait state balanced");
     return 0;
 }
