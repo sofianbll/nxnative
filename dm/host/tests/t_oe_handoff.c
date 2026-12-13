@@ -13,6 +13,8 @@ void guest_clock_freeze_for(int reason, int on) { (void)reason; (void)on; }
 void dm_gfx_suspend(int on) { (void)on; }
 void dm_hid_opmode_changed(void) {}   // hle_hid.c: the npads follow the console mode (hle_oe.c dm_set_opmode); not exercised here
 void dm_gfx_quit_begin(void) {}   // nvn_mtl.m: the pipeline archive starts writing as a program ends (hle_oe.c); no graphics here
+int dm_sdk_ounce(void) { return 0; }   // No SDK module or docked display in this notification fixture.
+int dm_vi_docked_res(int *w, int *h) { (void)w; (void)h; return 0; }
 unsigned dm_account_pushed_users(int *active) { (void)active; return 0; }
 void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg) { (void)why; (void)then; (void)arg; }
 void save_sync_forget_exit(void) {}
