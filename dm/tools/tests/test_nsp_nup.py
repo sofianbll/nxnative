@@ -1353,7 +1353,7 @@ class Main(Base):
         label = tlv([(pack_nup.T_DISPLAY, b'v1.1.1')])
         base_label = tlv([(pack_nup.T_DISPLAY, b'1.0.0')])
         update_nacp = tlv([(pack_nup.T_NACP, control_nacp('Test Game', '', '2.3.4'))])
-        sources = {'graphics': ('gl', 'test'), 'gl_capture': (False, '')}
+        sources = {'graphics': ('gl', 'test'), 'gl_capture': (False, ''), 'gl_fixed': (False, '')}
         registered = row['display']
         for expected, display, base_meta, update_meta in (('1.1.1', '?', base_label, label), ('1.0', '?', base_label, b''),
                                                           ('1.2.3', '?', META, label), ('1.1.1', registered, META, label),
