@@ -50,7 +50,7 @@ KEY_LINE = re.compile(rf'(?i)key\w*[\s=:"\'\[\],]*{HEX}{{32,}}')
 KEY_LINE2 = re.compile(rf'(?i)(?:title|master|prod|common|aes|kek|rights)[\w ]*[=:]\s*"?{HEX}{{32,}}\b')   # "titlekek_source = <hex>" and the like
 SECRET_NAME = re.compile(r'(?i)(key|secret|token|password)')
 # What the player typed or who they are: the values dm/host/private_env.h keeps out of the log, and the lines of logs written before it did
-PRIVATE = [(re.compile(r'\b((?:DM_KBD|DM_NICK|DM_USER_\w+|DM_NEXTENDO_\w+|DM_NET_DISCOVERY_PEER|DM_SW2_HOST|DM_\w*(?:TOKEN|SECRET|PASSWORD|MAIL)\w*) ?= ?).*'), r'\1(not shown)'),
+PRIVATE = [(re.compile(r'\b((?:DM_KBD|DM_NICK|DM_USER_\w+|DM_NEXTENDO_\w+|DM_NET_DISCOVERY_PEER|DM_SW2_HOST|DM_LAUNCH_METRICS_FILE|DM_\w*(?:TOKEN|SECRET|PASSWORD|MAIL)\w*) ?= ?).*'), r'\1(not shown)'),
            (re.compile(r"(swkbd: .*?)(?:initial '|OK ').*"), r'\1(text not shown)'),
            (re.compile(r'(nextendo: signed in as |web: content message from the page: ).*'), r'\1(not shown)')]
 BUILD_LINE = re.compile(r'^\[dm\] build: commit ([^,\r\n]+), shader chain ([0-9a-fA-F]+)(?:, profile ([0-9a-fA-F]{16}))?\s*$', re.M)

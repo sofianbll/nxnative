@@ -21,6 +21,7 @@ __asm__(".linker_option \"-lz\"");   // system libz: reads compressed pso_manife
 #include <IOKit/IOKitLib.h>   // the GPU's core count (nvn_geometry.inc mesh_scratch)
 #include <notify.h>
 #include <libkern/OSThermalNotification.h>   // the thermal pressure level (the GPU clock keeper's gk_pressure)
+#include "nvn_present_metrics.h"
 #endif
 #include <os/os_sync_wait_on_address.h>   // the uniform copy hand-off (nvn_rec.h ubc_wait)
 #if TARGET_OS_IPHONE
@@ -1363,6 +1364,9 @@ static void mtl_init_once(void) {
     udc_selftest();
     gpu_keep_init();
     pool_fallback_init();
+#if TARGET_OS_OSX
+    nvn_present_metrics_open(getenv("DM_LAUNCH_METRICS_FILE"));
+#endif
 }
 
 void mtl_init(void) {
@@ -28202,6 +28206,9 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
         nvn_present_history_put(&g_present_history, pn, tt > 0 ? tt : -1);
         pres_seen(pn, tt);
     }];
+#if TARGET_OS_OSX
+    nvn_present_metrics_attach(dr);
+#endif
     // Each frame is displayed for at least one present period: when the GPU completion time jitters around a 120 Hz refresh boundary, the paired "25 ms + 8.33 ms" stutter no longer appears
     if (target_ts > 0) [dr present];
     else if (period > 0) [dr presentAfterMinimumDuration:period]; else [dr present];

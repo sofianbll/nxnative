@@ -141,6 +141,7 @@ DM_LAN_DISCOVERY	switch	`1` with `DM_NETWORK` `lan`, `ldn` or `auto` also finds 
 DM_LAN_PEERS	switch	With `DM_LAN_DISCOVERY=1`: comma, semicolon or space separated IPv4 addresses of other players on this Wi-Fi or Ethernet, for a room search to ask first. Addresses outside the local subnet are ignored
 DM_LAUNCHER	switch	`0` skips the iOS settings screen or the Mac settings window and starts the game at once, with the saved choices (on the Mac also `--no-launcher`)
 DM_LAUNCHER_BUNDLE_ID	player	Bundle ID of the Mac library app to bring forward on Return to Launcher
+DM_LAUNCH_METRICS_FILE	diagnostic	Opt-in macOS presentation metrics; absolute path to a new file in a private local directory, one per launch attempt (see [Presentation metrics on macOS](frontends.md#presentation-metrics-on-macos))
 DM_LAUNCH_PARAM	path	File whose bytes `oe::TryPopLaunchParameter` returns once; `oe::ExecuteProgram` sets it for the program it starts; a relaunch removes it
 DM_LDN_TRACE	diagnostic	Log LDN bridge sessions and protocol events
 DM_LINK_VTICK	switch	`0` keeps the system's display-link rate on 144 or 165 Hz Mac screens; by default the link counts only the refreshes nearest a steady 1/60 s clock
