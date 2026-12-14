@@ -8,6 +8,7 @@ A graphical app that packs games, keeps a library of them or starts them is a pr
 - [Mac controller assignment](#mac-controller-assignment)
 - [Mac Home menu and background pause](#mac-home-menu-and-background-pause)
 - [Session events](#session-events)
+- [Presentation metrics on macOS](#presentation-metrics-on-macos)
 - [An app that hosts the engine](#an-app-that-hosts-the-engine)
 - [Microphone input on Mac](#microphone-input-on-mac)
 - [Nextendo on Mac](#nextendo-on-mac)
@@ -155,6 +156,19 @@ When `DM_EVENTS` is set in the launch environment (or an `env.txt`), the host an
 
 The file descriptor is pre-opened with `O_APPEND | O_CLOEXEC` and metadata is pre-formatted at startup, so `end` writes directly through `write(2)` without allocation or locks, including from crash signal handlers before the crash dump touches `stderr`. Schema 1 grows only by optional fields; readers ignore unknown fields.
 
+## Presentation metrics on macOS
+
+For an opt-in launch diagnostic, pass `DM_LAUNCH_METRICS_FILE` as an absolute path to a **new file in a private local directory**, one per launch attempt. The host creates it exclusively with mode `0600`; an unset or unusable path leaves sampling off. Reusing an already-running app or an existing file cannot start a second capture. The front end owns the path, its retention, and its association with the attempt; the file contains no game, user, process or path identifiers.
+
+Read only complete newline-terminated `NXPM1` records. All values are decimal integers:
+
+| Record | Meaning |
+|---|---|
+| `NXPM1 first <host_us>` | Earliest nonzero Metal `presentedTime` observed, rounded to microseconds on the `CACurrentMediaTime()` clock. A later record can correct it downward if callbacks arrive out of order. Take the minimum; do not time the file read or compare to Unix time. |
+| `NXPM1 cadence <intervals> <p50_us> <p95_us> <max_us> <over_50ms> <discarded>` | One summary per 120 drawable callbacks, up to 120 summaries. Display timestamps are sorted and deduplicated within each batch; zero timestamps count only as discarded drawables. The median and p95 use nearest rank. Statistics are zero if there is no interval. A gap counts only if it exceeds 50 ms; a gap does not identify its cause. |
+
+Incomplete batches and gaps across batches are omitted; callbacks reordered across a batch boundary can affect its summary. The capture includes generated frames when displayed. It does not report game simulation rate, input latency, what was in the frame, or whether the game became playable. A missing first record means no observation, for example on an older build, a headless launch or a failed start. This is separate from `DM_EVENTS`.
+
 ## Local users and the account selector
 
 The account applet uses `front_user_select()` (`dm/host/front.h`) on the guest thread; the front end presents native UI on its main thread and blocks the caller until a choice or cancellation. The built-in Mac dialog accepts mouse/keyboard input, and the iOS dialog accepts touches. Show the host-supplied users (including their in-use labels), and Add user / Skip only when allowed. Return the user's slot or the named `FRONT_USER_*` action. A front end without an interactive surface returns `FRONT_USER_CANCEL`; it must not guess an account from the number of controllers. The host validates the answer, owns registration and session state, and applies the game's exclusions and permitted automatic selection.
@@ -280,4 +294,4 @@ Most commits have none, and commits from before this section have none either. A
 
 ## What a front end cannot see yet
 
-Session start and final outcomes have the `DM_EVENTS` JSON-lines interface above. Everything else while a game runs—periodic frame-rate and timing summaries, a controller that connects or goes away, shader/pipeline preparation progress (outside an embedded `front_progress_hook`), and red diagnostic lines—is still written only to the log as text meant for people; treat those log lines as diagnostics, not as a stable interface.
+Session start and final outcomes have the `DM_EVENTS` JSON-lines interface above. Opt-in macOS presentation metrics have their own interface. Other frame-rate and timing summaries, controller events, shader/pipeline preparation progress (outside an embedded `front_progress_hook`), and red diagnostic lines are written to the log as text meant for people; treat those lines as diagnostics, not as a stable interface.

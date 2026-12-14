@@ -708,7 +708,7 @@ Every patch bound tighter than it could be: the open gaps, then the blocked, kep
 - **2.0.2 `main`** `b1f12fd9…` ([patches.py:53](../../dm/games/0100F43008C44000/patches.py#L53))
   - frame step `+0x1b296d8`: native clock interval from the host frame step; target 0 preserves the original selector
   - render scale up to 2× (the launcher offers DM_RENDER_SCALE)
-  - host [nvn_mtl.m:4703](../../dm/gfx/nvn/nvn_mtl.m#L4703): build check
+  - host [nvn_mtl.m:4707](../../dm/gfx/nvn/nvn_mtl.m#L4707): build check
 
 ### Pokémon: Let's Go, Eevee!
 

@@ -249,7 +249,7 @@ class BugReport(unittest.TestCase):
             self.assertEqual(br.redact(line + '\n', '/nope')[1], 1 if bad else 0, line)
 
     def test_private_text_not_shown(self):   # env.txt's and the saved choices' values, and the lines of logs written before the host stopped writing them
-        for line in ('DM_NICK=Hidden', 'launcher: env DM_NICK=Hidden (~/env.txt)', 'launcher.DM_NET_DISCOVERY_PEER = Hidden', 'DM_USER_2_NAME=Hidden', 'DM_NEXTENDO_BIRTHDAY=Hidden',
+        for line in ('DM_NICK=Hidden', 'launcher: env DM_NICK=Hidden (~/env.txt)', 'launcher.DM_NET_DISCOVERY_PEER = Hidden', 'DM_USER_2_NAME=Hidden', 'DM_NEXTENDO_BIRTHDAY=Hidden', 'DM_LAUNCH_METRICS_FILE=Hidden',
                      "[dm] swkbd: title 'Your name' initial 'Hidden' limit 16 min 0 → OK 'Hidden'", "[dm] swkbd: inline keyboard 0x1 → OK 'Hidden'",
                      '[dm] nextendo: signed in as Hidden', '[dm] web: content message from the page: "Hidden"'):
             text, dropped = br.redact(line + '\nnext\n', '/nope')
