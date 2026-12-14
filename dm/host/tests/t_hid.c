@@ -591,7 +591,14 @@ static void t_rumble_log(void) {
         rumble_second++;
         h_hid_SendVib(&(uint32_t){3}, &(dm_vibration){0, 160, 0, 320});
         fflush(stderr); dup2(saved, STDERR_FILENO);
-        rewind(capture); char log[1024]; size_t n = fread(log, 1, sizeof log - 1, capture); log[n] = 0;
+        char log[1024] = "";
+        int positioned = fseek(capture, 0, SEEK_SET);
+        CHECK(positioned == 0, "seek to the start of captured rumble diagnostics");
+        if (positioned == 0) {
+            size_t n = fread(log, 1, sizeof log - 1, capture);
+            CHECK(!ferror(capture), "read the captured rumble diagnostics");
+            log[n] = 0;
+        }
         CHECK(strstr(log, "2 values sent, 1 with no output, peak amplitude 0.80") != NULL,
               "a mixed batch counts unroutable values individually");
         CHECK(strstr(log, "1999 values sent, 999 with no output, peak amplitude 0.80") != NULL,

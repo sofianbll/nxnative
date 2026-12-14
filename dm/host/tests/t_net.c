@@ -325,6 +325,18 @@ static void discovery_peer(void) {
     struct pollfd ready = {native, POLLIN, 0};
     CHECK(poll(&ready, 1, 1000) == 1 && recv(native, bytes, sizeof bytes, 0) == 9 && !memcmp(bytes, "discovery", 9),
           "actual unicast peer receives unchanged discovery bytes");
+
+    int connected = SOCKET(2, 2, 17);
+    CHECK(GET(fn_bind, "_ZN2nn6socket7ConnectEiPK8sockaddrj")(connected, &discovery, sizeof discovery) == 0,
+          "connected discovery binds to the simulated peer");
+    address actual_peer = {0}; unsigned n = sizeof actual_peer;
+    CHECK(PEER(connected, &actual_peer, &n) == 0 && n == sizeof actual_peer &&
+          actual_peer.ip == peer.ip && actual_peer.port == peer.port, "connected discovery reports the selected peer");
+    CHECK(SEND(connected, "connected", 9, 0, NULL, 0) == 9 &&
+          poll(&ready, 1, 1000) == 1 && recv(native, bytes, sizeof bytes, 0) == 9 && !memcmp(bytes, "connected", 9),
+          "connected discovery delivers unchanged bytes to the simulated peer");
+    CLOSE(connected);
+
     setenv("DM_NET_DISCOVERY_PEER", "invalid", 1);
     CHECK(SEND(guest, "invalid", 7, 0, &discovery, 16) == -1 && dm_net_errno() == 22,
           "malformed discovery peer fails explicitly");

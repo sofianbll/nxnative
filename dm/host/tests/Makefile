@@ -698,10 +698,12 @@ tsan-threads:
 tsan-run-save-sync: $(B)/t_save_sync | $(B)
 	@mkdir -p "$(abspath $(B))/tmp-save-sync"
 	TMPDIR="$(abspath $(B))/tmp-save-sync" $(B)/t_save_sync
-tsan-run-net: $(B)/t_net_eventfd $(B)/t_net_loopback $(B)/t_net $(B)/t_ssl $(B)/t_ldn
+# Match the normal host suite: simulated discovery works without a real LAN broadcast route.
+tsan-run-net: $(B)/t_net_eventfd $(B)/t_net_loopback $(B)/t_net $(B)/t_net_discovery $(B)/t_ssl $(B)/t_ldn
 	$(B)/t_net_eventfd
 	$(B)/t_net_loopback
-	$(B)/t_net
+	$(B)/t_net --no-broadcast
+	$(B)/t_net_discovery
 	$(PYTHON) test_ssl_transport.py $(B)/t_ssl
 	$(B)/t_ldn
 tsan-run-fs: $(B)/t_account $(B)/t_nfc $(B)/t_fs_commit_list $(B)/t_fs_case | $(B)
