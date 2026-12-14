@@ -24,7 +24,7 @@ void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg) { (
 void save_sync_forget_exit(void) {}
 void dm_host_shutdown(const char *why) { (void)why; }
 
-static thr_t *worker;
+static thr_t *producer, *worker;
 static uint32_t event_read;
 static _Atomic uint32_t received;
 static _Atomic int notification_waiting;
@@ -65,7 +65,8 @@ static void *notification_worker(void *arg) {
     assert(r[0] == 0);
     atomic_store(&received, h_oe_PopMsg());
     pthread_mutex_lock(&G);
-    assert(worker->native_wait == 0 && worker->nhand == 0);
+    // The SystemEvent wake starts a new handoff, separate from the one released on block.
+    assert(worker->native_wait == 0 && worker->nhand == 1 && thr_in_handoff(worker, producer));
     pthread_mutex_unlock(&G);
     thread_exit(worker);
     return NULL;
@@ -76,12 +77,12 @@ int main(void) {
     unsetenv("DM_OE_SCRIPT");
     setenv("DM_PREEMPT", "0", 1);
     svc_thread_main_init();
-    thr_t *parent = cur();
-    parent->prio = 44; parent->core = 0; parent->mask = 1;
+    producer = cur();
+    producer->prio = 44; producer->core = 0; producer->mask = 1;
     dm_guest_host_wait_begin(); dm_guest_host_wait_begin();
-    assert(parent->native_wait == 2 && !thr_runnable(parent));
-    dm_guest_host_wait_end(); assert(parent->native_wait == 1 && !thr_runnable(parent));
-    dm_guest_host_wait_end(); assert(parent->native_wait == 0 && thr_runnable(parent));
+    assert(producer->native_wait == 2 && !thr_runnable(producer));
+    dm_guest_host_wait_end(); assert(producer->native_wait == 1 && !thr_runnable(producer));
+    dm_guest_host_wait_end(); assert(producer->native_wait == 0 && thr_runnable(producer));
 
     uint64_t r[32] = {0};
     svc_thread(0x45, r); assert(r[0] == 0);
@@ -105,6 +106,10 @@ int main(void) {
     assert(atomic_load(&received) == 0 && g_mqn == 0);
     // No fabricated startup message and no timeout: only the real producer releases the pop.
     mq_push(15);
+    dm_yield_to_core_peers(0);
+    pthread_mutex_lock(&G);
+    assert(worker->exited);
+    pthread_mutex_unlock(&G);
     pthread_join(thread, NULL);
     assert(atomic_load(&received) == 15);
     uint32_t msg = 999;
