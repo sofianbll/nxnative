@@ -184,6 +184,7 @@ static void pull_device(aout *a, uint8_t *dst, uint64_t bytes) {
             }
             frames -= n;
         }
+        memset(out, 0, bytes % (sizeof *out * channels));
         return;
     }
     if (a->ch != 6 || a->dev_ch == 6) {
@@ -208,6 +209,7 @@ static void pull_device(aout *a, uint8_t *dst, uint64_t bytes) {
         }
         frames -= n;
     }
+    memset(out, 0, bytes % (2 * sizeof *out));
 }
 
 static _Atomic uint64_t g_render_calls;   // Cumulative sound card callbacks (lifecycle verification: must keep growing after resume)

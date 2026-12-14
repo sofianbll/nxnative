@@ -17,7 +17,9 @@ int main(int argc, char **argv) { @autoreleasepool {
     assert(src);
     id<MTLLibrary> lib = [g_dev newLibraryWithSource:src options:nil error:&e];
     assert(lib || (fprintf(stderr, "%s\n", e.localizedDescription.UTF8String), 0));
-    id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithFunction:[lib newFunctionWithName:@"check"] error:&e];
+    id<MTLFunction> fn = [lib newFunctionWithName:@"check"];
+    assert(fn);
+    id<MTLComputePipelineState> ps = [g_dev newComputePipelineStateWithFunction:fn error:&e];
     assert(ps);
     id<MTLBuffer> matrices = [g_dev newBufferWithLength:192 options:MTLResourceStorageModeShared],
                   output = [g_dev newBufferWithLength:48 options:MTLResourceStorageModeShared];

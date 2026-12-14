@@ -42,7 +42,7 @@ class FrameStateLayout(unittest.TestCase):
     def layout(self, key, patch, enabled=True, name='main', far=False, matched=False):
         # Run the driver's layout adjustment after registry discovery, before
         # any patch-area branch is emitted. No original game bytes are needed.
-        adjustment = [n for n in tree.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ('HAS_FRAME_STEP', 'TIMING_PAGE')]
+        adjustment: list[ast.stmt] = [n for n in tree.body if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in ('HAS_FRAME_STEP', 'TIMING_PAGE')]
         adjustment.append(next(n for n in tree.body if isinstance(n, ast.If) and 'HAS_FRAME_STEP' in ast.unparse(n.test) and 'PATCH_OFF' in ast.unparse(n)))
         self.assertEqual(len(adjustment), 3)
         code = compile(ast.Module(body=adjustment, type_ignores=[]), str(source), 'exec')

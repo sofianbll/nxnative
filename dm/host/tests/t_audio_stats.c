@@ -179,8 +179,22 @@ static void check_staging_limit(unsigned channels) {
     CHECK(h_au_Released(out) == &buffer && !h_au_BufCount(out), "stop returns the unstaged block and clears the count");
     h_au_Close(out);
 }
+static void check_partial_device_frame(void) {
+    dm_audio_game_volume(25);
+    for (int sink = 0; sink < 2; sink++) {
+        aout a = {.ch = 6, .dev_ch = 2, .sink_pcm = sink};
+        atomic_store(&a.vol, 0x3f800000u);
+        int16_t pcm[] = {400, 400, 400};
+        AudioBufferList bl = {.mNumberBuffers = 1, .mBuffers = {{2, sizeof pcm, pcm}}};
+        au_render(&a, NULL, NULL, 0, 1, &bl);
+        CHECK(pcm[0] == 0 && pcm[1] == 0 && pcm[2] == 0, "converted output clears a partial device frame before applying gain");
+    }
+    dm_audio_game_volume(100);
+}
+
 int main(void) {
     setenv("DM_AUDIO", "0", 1); setenv("DM_AUDIO_MUTE", "0", 1);
+    check_partial_device_frame();
     check_staging_limit(1);
     check_staging_limit(2);
     replay_device_callbacks(0);

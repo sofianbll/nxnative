@@ -87,7 +87,10 @@ static BOOL atomicWrite(NSData *data, NSString *path) {
     if(ok && rename(tmp.fileSystemRepresentation,path.fileSystemRepresentation))ok=NO;
     if(!ok)unlink(tmp.fileSystemRepresentation);return ok;
 }
-static NSData *jsonData(id object) { return [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil]; }
+static NSData *jsonData(id object) {
+    if (!object) return nil;
+    return [NSJSONSerialization dataWithJSONObject:object options:NSJSONWritingSortedKeys error:nil];
+}
 
 // Foundation checks JSON syntax. This separate bounded pass rejects duplicate
 // fields, including escaped spellings, before interpreting any signed payload.

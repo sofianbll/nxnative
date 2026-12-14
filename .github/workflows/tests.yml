@@ -80,8 +80,6 @@ jobs:
             if [ "$rc" != 0 ]; then echo "::error::$t failed"; failed=1; fi
           done
           exit $failed
-      - name: Direct OpenGL imports and EGL lookup (CPU checks)
-        run: make -C dm/gfx/tests GAME="$GAME" gl-imports-cpu 2>&1 | tee logs/gl-imports.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -195,7 +193,7 @@ jobs:
   tool-tests:
     name: Tool tests
     runs-on: xcode-27
-    timeout-minutes: 15
+    timeout-minutes: 25   # run 49125415160 reached 15 minutes while still running the serial test files
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -272,6 +270,9 @@ jobs:
           tests=$(sed -n 's/^\(t_[a-z0-9_]*\):.*/\1/p' Makefile | sort -u)
           echo "$tests" | tr '\n' ' '; echo
           make GAME="$GAME" -j3 $tests 2>&1 | tee ../../../logs/gfx-tests-build.log
+      # Reuse t_gl_imports from the build instead of compiling it again at the end of host-tests.
+      - name: Direct OpenGL imports and EGL lookup (CPU checks)
+        run: make -C dm/gfx/tests GAME="$GAME" gl-imports-cpu 2>&1 | tee logs/gl-imports.log
       - name: iOS host sources compiled for the iPhone SDK (no signing, no Xcode project)
         run: python3 dm/ios/tools/compile_check.py 2>&1 | tee logs/ios-compile.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

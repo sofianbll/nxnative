@@ -656,6 +656,8 @@ typedef struct {
 
 // Walk only the configured mod roots, never follow a mod's child symlink outside its root.
 static const char *trpfd_walk(trpfd_scan *s, DIR *dir, size_t host_len, size_t rel_len) {
+    int parent = dirfd(dir);
+    if (parent < 0) return "cannot access overlay directory";
     struct dirent *e;
     while ((e = dir_next(dir))) {
         int k = snprintf(s->host + host_len, sizeof s->host - host_len, "/%s", e->d_name);
@@ -669,10 +671,10 @@ static const char *trpfd_walk(trpfd_scan *s, DIR *dir, size_t host_len, size_t r
         if (!strcmp(s->rel, TRPFS_PATH)) return "overlay replaces " TRPFS_PATH;
         if (!strcmp(s->rel, TRPFD_PATH)) continue;
         struct stat st;
-        if (fstatat(dirfd(dir), e->d_name, &st, AT_SYMLINK_NOFOLLOW)) return "cannot stat overlay entry";
+        if (fstatat(parent, e->d_name, &st, AT_SYMLINK_NOFOLLOW)) return "cannot stat overlay entry";
         if (S_ISLNK(st.st_mode)) return "overlay contains a symlink";
         if (S_ISDIR(st.st_mode)) {
-            int fd = openat(dirfd(dir), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            int fd = openat(parent, e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (fd < 0) return "cannot open overlay directory";
             DIR *sub = fdopendir(fd);
             if (!sub) { close(fd); return "cannot open overlay directory"; }
