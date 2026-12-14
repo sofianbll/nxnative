@@ -1,5 +1,6 @@
 // The launcher's storage (LauncherSettings.swift LauncherModel), run by test_launcher_storage.py on macOS: only choices that differ from the game's default are
 // stored, Reset to tested defaults followed by Play forgets the choices, an env file's values are kept. Arguments: the iOS and the Mac launcher.json of Breath of the Wild (settings.py, GFXAPI=nvn)
+import CryptoKit
 import Foundation
 import zlib
 
@@ -89,10 +90,12 @@ private func gzipTest(_ text: String) -> Data {
         let fps = file.settings.first { $0.env == "DM_FPS_TARGET" }!
         let snap = file.settings.first { $0.env == "DM_PRESENT_SNAP" }!
         let mtl4 = file.settings.first { $0.env == "DM_PSO_MTL4" }!
+        setenv("DM_LAUNCHER", "0", 1)
         d.set("30", forKey: "launcher.DM_FPS_TARGET"); d.removeObject(forKey: "launcher.DM_PSO_MTL4")
         unsetenv("DM_FPS_TARGET"); unsetenv("DM_PRESENT_SNAP"); unsetenv("DM_PSO_MTL4")
         LauncherModel(file.settings, defaults: d).apply(persist: false)
         expect(String(cString: getenv("DM_FPS_TARGET")) == "30" && d.string(forKey: "launcher.DM_FPS_TARGET") == "30", "without the screen, a saved choice goes into the environment and stays saved")
+        unsetenv("DM_LAUNCHER")
         expect(String(cString: getenv("DM_PRESENT_SNAP")) == snap.def && String(cString: getenv("DM_PSO_MTL4")) == mtl4.def && d.string(forKey: "launcher.DM_PSO_MTL4") == nil, "without the screen, launcher.json defaults go into the environment without writing UserDefaults")
         expect(String(cString: getenv("DM_METAL_HUD")) == "1", "without the screen, fixed env-file values are kept ahead of defaults")
         let aspect = try! JSONDecoder().decode(Setting.self, from: Data(#"{"env":"DM_SCREEN_ASPECT","kind":"choice","label":"Picture shape","note":"","default":"auto","options":[["auto","Match screen"],["0","16:9"]]}"#.utf8))
@@ -255,6 +258,56 @@ private func gzipTest(_ text: String) -> Data {
         }
         expect(runUpdate() == .updated(pipelines: 2) && seenETag == nil, "missing local file drops stale If-None-Match and re-downloads")
         d.removeObject(forKey: "prewarm.manifest.etag"); d.removeObject(forKey: "prewarm.manifest.rows")
+        // PrewarmUpload: download latest GitHub manifest before upload, compare (including legacy zero-extended R keys), and upload only added rows
+        let upDir = FileManager.default.temporaryDirectory.appendingPathComponent("prewarm-upload-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: upDir) }
+        try! FileManager.default.createDirectory(at: upDir, withIntermediateDirectories: true)
+        let upMap = upDir.appendingPathComponent("shader_map.tsv")
+        try! Data("# shader map\npackage\tindex\tstage\tkey\ns.bin\t0\tvertex\t0000000000000001\ns.bin\t1\tpixel\t0000000000000002\ns.bin\t2\tcompute\t0000000000000003\ns.bin\t3\tcompute\t0000000000000004\n".utf8).write(to: upMap)
+        var rBytes = [UInt8](repeating: 0, count: 512)
+        for (i, b) in "0000000000000001_b".utf8.enumerated() { rBytes[i] = b }
+        for (i, b) in "0000000000000002_b".utf8.enumerated() { rBytes[24 + i] = b }
+        rBytes[49] = 1
+        let rHex1024 = rBytes.map { String(format: "%02x", $0) }.joined()
+        let rRow1024 = "R\t" + rHex1024 + "\n"
+        let rRow864 = "R\t" + String(rHex1024.prefix(864)) + "\n"
+        let cOld = "C\t0000000000000003_b\n"
+        let cNew = "C\t0000000000000004_b\n"
+        let upFile = upDir.appendingPathComponent("pso_user.tsv")
+        try! Data((rRow1024 + cOld + cNew).utf8).write(to: upFile)
+        let upDest = URL(string: "https://script.google.com/macros/s/inboxA/exec?title=010015100B514000&version=1.0")!
+        var upFetches = 0
+        var upPayloads: [Data] = []
+        var upRemote = gzipTest("# GitHub\n" + rRow864 + cOld)
+        var upStatus = 200
+        let upManifestTransport: PrewarmUpload.ManifestTransport = { req, done in
+            upFetches += 1
+            done(upRemote, HTTPURLResponse(url: req.url!, statusCode: upStatus, httpVersion: nil, headerFields: nil), nil)
+        }
+        let upUploadTransport: PrewarmUpload.UploadTransport = { req, data, done in
+            upPayloads.append(data)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            done(Data("{\"sha256\":\"\(digest)\"}".utf8), HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil), nil)
+        }
+        d.removeObject(forKey: "prewarm.uploadedDigest")
+        upStatus = 500
+        PrewarmUpload.send(file: upFile, to: upDest, shaderMap: upMap, manifestURL: manifestURL, defaults: d, isEnabled: { true }, manifestTransport: upManifestTransport, transport: upUploadTransport)
+        expect(upFetches == 1 && upPayloads.isEmpty && PrewarmUpload.loadReceipt(from: d) == nil, "PrewarmUpload aborts without upload or receipt on GitHub HTTP 500")
+        upStatus = 200
+        PrewarmUpload.send(file: upFile, to: upDest, shaderMap: upMap, manifestURL: manifestURL, defaults: d, isEnabled: { true }, manifestTransport: upManifestTransport, transport: upUploadTransport)
+        expect(upFetches == 2 && upPayloads == [Data((PrewarmUpload.filteredHeader + "\n" + cNew).utf8)], "PrewarmUpload compares against GitHub manifest (including 864->1024 zero-extended R rows) and uploads only added rows")
+        upRemote = gzipTest("# GitHub\n" + rRow864 + cOld + cNew)
+        try! Data((rRow1024 + cOld + cNew + "S\t0000000000000001_b\t0\n").utf8).write(to: upFile)
+        PrewarmUpload.send(file: upFile, to: upDest, shaderMap: upMap, manifestURL: manifestURL, defaults: d, isEnabled: { true }, manifestTransport: upManifestTransport, transport: upUploadTransport)
+        expect(upFetches == 3 && upPayloads.count == 1 && PrewarmUpload.loadReceipt(from: d)?.payloadSHA == "", "PrewarmUpload skips upload and records empty receipt when GitHub already covers all rows")
+        PrewarmUpload.send(file: upFile, to: upDest, shaderMap: upMap, manifestURL: manifestURL, defaults: d, isEnabled: { true }, manifestTransport: upManifestTransport, transport: upUploadTransport)
+        expect(upFetches == 3 && upPayloads.count == 1, "PrewarmUpload skips repeated GitHub download when pso_user.tsv is unchanged")
+        d.removeObject(forKey: "prewarm.uploadedDigest")
+        upStatus = 404
+        try! Data(cNew.utf8).write(to: upFile)
+        PrewarmUpload.send(file: upFile, to: upDest, shaderMap: upMap, manifestURL: manifestURL, defaults: d, isEnabled: { true }, manifestTransport: upManifestTransport, transport: upUploadTransport)
+        expect(upFetches == 4 && upPayloads.count == 2 && upPayloads.last == Data((PrewarmUpload.filteredHeader + "\n" + cNew).utf8), "PrewarmUpload uploads all filtered rows when GitHub has no manifest yet (HTTP 404)")
+        d.removeObject(forKey: "prewarm.uploadedDigest")
         failed += checkLauncherLayout(LauncherModel(mac.settings, defaults: d), defaults: d)
         print("launcher storage: \(failed) failed")
         exit(failed == 0 ? 0 : 1)

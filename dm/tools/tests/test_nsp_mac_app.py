@@ -651,6 +651,31 @@ class PackReuse(unittest.TestCase):
         self.assertIn('step: shader libraries (reused, signed)\n', self.pack())
         self.assertEqual([p.name for p in packed.iterdir()], ['b-abcdef012345.img'])
 
+    def test_shaderless_entry_packs_the_rendering_programs_library(self):
+        t = self.tmp
+        self.args.msl = ''
+        self.args.pso = None
+        self.args.program = ['\t'.join(['1', *(str(t / d) for d in ('patched', 'romfs', 'msl', 'profile', 'html'))])]
+        self.pack()
+        resources = Path(self.args.out) / 'Contents/Resources'
+        self.assertEqual(list((resources / 'msl').iterdir()), [resources / 'msl/p1'])
+        self.assertEqual((resources / 'msl/p1/msl/k.metallib').read_bytes(), b'lib')
+        self.assertIn('DM_MSL_DIR=@R@/msl/p1', (resources / 'dm/programs.tsv').read_text())
+        self.assert_reused()
+
+    def test_explicit_reuse_record_stays_outside_app(self):
+        key = self.tmp / 'metadata/packed.key'
+        self.args.key = str(key)
+        self.pack()
+        self.assertTrue(key.is_file())
+        self.assertFalse(self.key.exists())
+        self.assert_reused()
+
+        self.args.key = str(Path(self.args.out) / 'bad.key')
+        with self.assertRaisesRegex(SystemExit, '--key must be outside the app'):
+            self.pack()
+        self.assertTrue(key.is_file())
+
     def test_other_programs_romfs_beside_the_romfs(self):   # a NUP of several programs (scripts/pack_nup.py): romfs_programs/ beside the RomFS, in a data bundle of its own, where the host looks
         t = self.tmp; (t / 'romfs_programs').mkdir(); (t / 'romfs_programs/0.img').write_bytes(b'switch 1 data')
         self.pack()
@@ -1377,7 +1402,7 @@ class App(unittest.TestCase):
         lists = sum(p.stat().st_size for d, pats in (('patched', pack_app.MODULE_FILES), ('msl', pack_app.MSL_FILES), ('pso', pack_app.PSO_FILES))
                     for pat in pats for p in (self.tmp / d).glob(pat) if p.is_file() and p.name != '_b_build.json')
         with mock.patch.object(pack_app, 'can_clone', can_clone), mock.patch.object(pack_app, 'tree_bytes', tree_bytes), \
-             mock.patch.object(shutil, 'disk_usage', lambda p: types.SimpleNamespace(free=(1 << 30) + lists - 1)), mock.patch.object(pack_app.vol_space, 'important_bytes', lambda p: None), contextlib.redirect_stdout(io.StringIO()):
+             mock.patch.object(pack_app.vol_space, 'free_bytes', return_value=(1 << 30) + lists - 1), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(SystemExit, 'the app needs'): pack_app.pack(a)
         self.assertEqual({p if p.is_dir() else p.parent for p in probed}, {romfs, self.tmp / 'aoc', self.tmp / 'patched', self.tmp / 'pso'})
         self.assertEqual(counted, [(self.tmp / 'aoc').resolve()])
@@ -1537,7 +1562,7 @@ class Script(unittest.TestCase):
                 (tmp / 'pso/mac/applegpu_g13s-prewarm-00.keys').write_bytes(b'DMPSOIX1')
                 (tmp / 'pso/mac/prewarm.tsv').write_text('chain\told\n')
 
-                def run_real_pso_offline(cmd, _on_line, prof=tmp / 'profile', host_path=tmp / 'dmhost'):
+                def run_real_pso_offline(cmd, _on_line, prof=tmp / 'profile', host_path=tmp / 'dmhost', lib_path=tmp / 'shader/cache/b-0123456789ab/k.metallib'):
                     args = []
                     skip = False
                     for item in cmd[2:]:
@@ -1553,12 +1578,21 @@ class Script(unittest.TestCase):
                     real_sp = po.subprocess.run
                     def fake_host(subcmd, **kw):
                         subcmd = [str(c) for c in subcmd]
-                        if subcmd == ['sysctl', '-n', 'kern.osversion']: return subprocess.CompletedProcess(subcmd, 0, '26A1\n', '')
                         if subcmd == [str(host_path.resolve())]:
                             made = Path(kw['env']['DM_PSO_PREBUILD_OUT']); made.mkdir(parents=True, exist_ok=True)
-                            (made / 'applegpu_g13s-prewarm-00.mtl4a').write_bytes(b'fresh prewarm')
-                            (made / 'applegpu_g13s-prewarm-00.keys').write_bytes(b'DMPSOIX2')
-                            (made / 'prewarm.tsv').write_text('chain\t0123456789ab\n')
+                            vh = hashlib.sha256(lib_path.read_bytes()).hexdigest().upper()
+                            (made / 'prewarm_export.json').write_text(json.dumps({
+                                'format': 1, 'chain': '0123456789ab', 'depth': 'near=-w', 'lines': 1,
+                                'libraries': [{'label': vh, 'path': 'k.metallib'}],
+                                'function_descriptors': {'library_function_descriptors': [{'label': 'F0', 'library': vh, 'name': 'main0'}]},
+                                'pipelines': [{'kind': 'render_pipeline_descriptors', 'key': '0000000000000001',
+                                               'desc': {'vertex_function_descriptor': 'fnd:F0', 'label': 'p0'}}]}))
+                            (made / 'prewarm.tsv').write_text('chain\t0123456789ab\ndepth\tnear=-w\nlines\t1\npipelines\t1\n')
+                            return subprocess.CompletedProcess(subcmd, 0)
+                        if 'metal-tt' in subcmd and '-version' in subcmd:
+                            return subprocess.CompletedProcess(subcmd, 0, 'AIR-TT 32023.922\n', '')
+                        if 'metal-tt' in subcmd and '-o' in subcmd:
+                            Path(subcmd[subcmd.index('-o') + 1]).write_bytes(b'fresh prewarm')
                             return subprocess.CompletedProcess(subcmd, 0)
                         return real_sp(subcmd, **kw)
                     with mock.patch.object(po.subprocess, 'run', fake_host), contextlib.redirect_stdout(io.StringIO()):

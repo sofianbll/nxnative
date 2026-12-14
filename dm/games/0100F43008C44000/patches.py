@@ -52,8 +52,26 @@ def frame_step(ctx):
 
 FRAME_STEP = {'b1f12fd919eae86ab8a978317677e64b': frame_step}
 
+# The verified adaptive hook owns this build's mode byte. A registered empty
+# CUTS entry keeps the fixed-60 fallback from rewriting the same instruction.
+CUTS = {'b1f12fd919eae86ab8a978317677e64b': []}
+
+# For other builds, the matched mode byte controls the present interval and
+# the simulation step together: mode 0 is one 60 Hz tick, mode 1 is two.
+MATCH_CUTS = {'main': [
+    {
+        'name': 'Legends Z-A native 60 fps mode',
+        'size': 0x17c,
+        'fingerprints': ['3318c40b3f6070a656a2fe7719559b16c3f67b6f65ec3b87a44b51d5d2b303b3'],
+        'cuts': [(0x78, '3481c039', 'f4031f2a', 'select one vsync in the frame clock')],
+    },
+]}
+
 BINDING = [
     {'what': 'adaptive 30/60 fps native clock interval', 'now': 'build', 'goal': 'game',
      'purpose': 'frame rate', 'why': "Trinity's clock and graphics interval selector",
-     'blocked': 'frame-step stubs have no function-matched form yet'},
+     'blocked': 'adaptive timing is only verified at the fixed 2.0.2 patch sites'},
+    {'what': 'Legends Z-A native 60 fps mode', 'now': 'game', 'goal': 'game', 'purpose': 'frame rate',
+     'why': "a matching build without an adaptive hook uses the game's own presentation and simulation timing",
+     'checked': "one complete frame-clock function match upstream in Z-A 1.0.0 and 2.0.2. Scarlet 1.0.0 and 4.0.0 have no matching function body"},
 ]

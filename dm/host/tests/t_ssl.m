@@ -361,7 +361,8 @@ static void offline_contexts(void) {
     }
     setenv("DM_NETWORK", "lan", 1);
     CHECK(H(ConnectionCreate, "nnsslConnectionCreate")(connection_key, context_key) != 0 && H(ObjectCall, "nnsslContextDestroy")(context_key) != 0, "nothing of it is left for a network mode");
-    CHECK(H(ContextCreate, "nnsslContextCreate")(context_key, 32) == 0, "a context in a network mode"); setenv("DM_NETWORK", "offline", 1);
+    CHECK(H(ContextCreate, "nnsslContextCreate")(context_key, 0x05010120u) == DM_SSL_FAIL, "reserved low protocol bits are rejected");
+    CHECK(H(ContextCreate, "nnsslContextCreate")(context_key, 0x05010020u) == 0, "the SDK version tag does not change TLS 1.2"); setenv("DM_NETWORK", "offline", 1);
     CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) == 0, "destroyed once the network is off"); setenv("DM_NETWORK", "lan", 1);
     CHECK(H(ObjectCall, "nnsslContextDestroy")(context_key) != 0, "and gone");
 }

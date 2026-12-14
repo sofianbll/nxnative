@@ -50,8 +50,8 @@ _Static_assert(sizeof(dm_net_pollfd) == 8, "Horizon pollfd");
 // type is the socket's (1 stream, 2 datagram) or NET_EVENT for an event descriptor (dm_net_eventfd below): native is then the read end of a local socket pair, peer its
 // write end, and count / efd_flags the counter and its Horizon flags
 enum { NET_EVENT = 0x10 };
-typedef struct { int native, used, nonblock, type; uint64_t generation; int64_t send_ms, recv_ms; int peer; uint64_t count; int efd_flags; } net_slot;
-typedef struct { int fd, guest, nonblock, type; uint64_t generation; int64_t send_ms, recv_ms; } net_ref;
+typedef struct { int native, used, nonblock, type; uint64_t generation; int64_t send_ms, recv_ms; int peer; uint64_t count; int efd_flags, no_offload; } net_slot;
+typedef struct { int fd, guest, nonblock, type; uint64_t generation; int64_t send_ms, recv_ms; int no_offload; } net_ref;
 static net_slot g_sockets[NET_MAX];
 static _Atomic(dm_net_dns_provider) g_dns_provider;
 void dm_net_set_dns_provider(dm_net_dns_provider provider) { atomic_store(&g_dns_provider, provider); }
@@ -285,7 +285,7 @@ static int net_borrow_kind(int guest, net_ref *r, int any) {
     int fd = fcntl(s.native, F_DUPFD_CLOEXEC, 0), err = errno;
     pthread_mutex_unlock(&g_net_lock);
     if (fd < 0) return net_error(net_errno(err));
-    *r = (net_ref){fd, guest, s.nonblock, s.type, s.generation, s.send_ms, s.recv_ms}; return 0;
+    *r = (net_ref){fd, guest, s.nonblock, s.type, s.generation, s.send_ms, s.recv_ms, s.no_offload}; return 0;
 }
 static int net_borrow(int guest, net_ref *r) { return net_borrow_kind(guest, r, 0); }
 static int net_borrow_any(int guest, net_ref *r) { return net_borrow_kind(guest, r, 1); }
@@ -304,13 +304,13 @@ static int net_live(const net_ref *r) {
     pthread_mutex_unlock(&g_net_lock); return live;
 }
 #include "net_discovery_queue.inc"
-static int net_register(int fd, int type, int nonblock) {
+static int net_register(int fd, int type, int nonblock, int no_offload) {
     if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) { int e = errno; close(fd); return net_error(net_errno(e)); }
     int one = 1;
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one) < 0) { int e = errno; close(fd); return net_error(net_errno(e)); }
     pthread_mutex_lock(&g_net_lock);
     int i; for (i = 0; i < NET_MAX && g_sockets[i].used; i++) {}
-    if (i < NET_MAX) { uint64_t gen = g_sockets[i].generation + 1; g_sockets[i] = (net_slot){.native = fd, .used = 1, .nonblock = nonblock, .type = type, .generation = gen, .send_ms = -1, .recv_ms = -1, .peer = -1}; }
+    if (i < NET_MAX) { uint64_t gen = g_sockets[i].generation + 1; g_sockets[i] = (net_slot){.native = fd, .used = 1, .nonblock = nonblock, .type = type, .generation = gen, .send_ms = -1, .recv_ms = -1, .peer = -1, .no_offload = no_offload}; }
     pthread_mutex_unlock(&g_net_lock);
     if (i == NET_MAX) { close(fd); return net_error(24); }
     return i;
@@ -319,8 +319,9 @@ static int net_addr_in(const void *p, unsigned n, struct sockaddr_in *out) {
     if (!p) return net_error(14);
     if (n < sizeof(nx_addr)) return net_error(22);
     nx_addr a; memcpy(&a, p, sizeof a);
-    if (a.family != 2) return net_error(97);
-    if (a.len && a.len != sizeof a) return net_error(22);
+    if (a.family != 2) return net_error(97);   // EAFNOSUPPORT
+    // The length byte inside the sockaddr is not validated, as Horizon's bsd service (FreeBSD's bind/connect) takes the caller's length argument and ignores sa_len:
+    // Portal 2's engine binds a sockaddr_in whose sin_len is an uninitialized stack byte (0x80 on the run that crashed), which real hardware accepts
     memset(out, 0, sizeof *out); out->sin_len = sizeof *out; out->sin_family = AF_INET;
     out->sin_port = a.port; out->sin_addr.s_addr = a.address; return 0;
 }
@@ -352,7 +353,7 @@ int dm_net_socket(int family, int type, int protocol) {
     if (protocol && protocol != (base == 1 ? 6 : 17)) return net_error(93);
     dm_net_lan_start();
     int fd = socket(AF_INET, base == 1 ? SOCK_STREAM : SOCK_DGRAM, protocol), err = errno;
-    int result = fd < 0 ? net_error(net_errno(err)) : net_register(fd, base, !!flags);
+    int result = fd < 0 ? net_error(net_errno(err)) : net_register(fd, base, !!flags, 0);
     net_trace("socket", result, result); return result;
 }
 // In Nextendo mode a closed UDP port stays open for a moment. A peer-to-peer library that closes a bound UDP socket and binds the same port
@@ -428,7 +429,7 @@ int dm_net_eventfd(uint64_t initial, int flags) {
     if (!net_gate()) return -1;
     int pair[2]; if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) < 0) return net_error(net_errno(errno));
     if (fcntl(pair[1], F_SETFL, O_NONBLOCK) < 0 || fcntl(pair[1], F_SETFD, FD_CLOEXEC) < 0) { int e = errno; close(pair[0]); close(pair[1]); return net_error(net_errno(e)); }
-    int guest = net_register(pair[0], NET_EVENT, !!(flags & 6));   // closes pair[0] if it fails
+    int guest = net_register(pair[0], NET_EVENT, !!(flags & 6), 0);   // closes pair[0] if it fails
     if (guest < 0) { close(pair[1]); return -1; }
     pthread_mutex_lock(&g_net_lock);
     g_sockets[guest].peer = pair[1]; g_sockets[guest].count = initial; g_sockets[guest].efd_flags = flags;
@@ -510,7 +511,7 @@ int dm_net_accept(int guest, void *addr, unsigned *len) {
     }
     close(r.fd);
     if (fd < 0) return -1;
-    int result = net_register(fd, 1, r.nonblock);
+    int result = net_register(fd, 1, r.nonblock, r.no_offload);
     if (result >= 0) net_addr_out(addr, len, &a);
     return result;
 }
@@ -702,6 +703,20 @@ static int net_sockopt_impl(int guest, int level, int option, void *value, unsig
         else if (*len >= 4) { uint32_t v = (uint32_t)ms; memcpy(value, &v, 4); *len = 4; }
         else { close(r.fd); return net_error(22); }
         close(r.fd); return 0;
+    }
+    if (level == 0xffff && (option == 0x4000 || option == 0x8000)) {
+        // SO_NO_OFFLOAD / SO_NO_DDP: Horizon's sockets are FreeBSD's, where any socket takes these so_options bits. macOS has neither, so the slot keeps them
+        // (hle_net.c dm_sk_setopt has the offline side and the game that sets one)
+        if (*len < 4 || (set && *len != 4)) { close(r.fd); return net_error(22); }
+        int v = 0; if (set) memcpy(&v, value, 4); else dm_guest_write_prepare(value, 4);
+        pthread_mutex_lock(&g_net_lock);
+        net_slot *s = &g_sockets[r.guest];
+        int live = s->used && s->generation == r.generation;
+        if (live && set) { s->no_offload &= ~option; if (v) s->no_offload |= option; }
+        else if (live) v = s->no_offload & option;
+        pthread_mutex_unlock(&g_net_lock);
+        if (live && !set) { memcpy(value, &v, 4); *len = 4; }
+        close(r.fd); return live ? 0 : net_error(9);
     }
     int hl, ho; unsigned size;
     if (net_option(level, option, &hl, &ho, &size)) { close(r.fd); return -1; }

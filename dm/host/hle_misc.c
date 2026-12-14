@@ -115,11 +115,6 @@ HLE_FORCE("_ZNK2nn2ec19ShopServiceAccessor13AsyncResponse12GetErrorCodeEv", "sho
 // The "add-on content lost" error screen is an applet too: logged only
 HLE_FORCE("_ZN2nn3aoc25ShowAddOnContentLostErrorEPKii", "add-on content lost error applet; the host only logs it", void, h_aoc_LostErr, const int *idx, int n) { DM_APPLET("error"); (void)idx; LOG("aoc::ShowAddOnContentLostError (%d entries) (cut)", n); }
 
-// ---------- err error applet: printed by the host ----------
-HLE_FORCE("_ZN2nn3err9ShowErrorENS_6ResultE", "error display applet; the host prints the module / description number", void, h_err_ShowError, Result r) { DM_APPLET("error");
-    LOG("err::ShowError Result=%#x (module %u, description %u)", r, r & 0x1ff, (r >> 9) & 0x1fff);
-}
-
 // ---------- ngc profanity filter: the word list is in a system data save (mounted via IPC); single-player has no text visible to others, always judged as no profanity ----------
 // The class is polymorphic, and games call it through its vtable too: Monster Hunter Rise checks the hunter's name with slot 8, MaskProfanityWordsInText(int *, char16_t *, uint32_t)
 // (main+0x6bca160). The constructor used to do nothing, the object kept what the heap held there, and that call jumped into the heap. It now gets a host vtable: each slot of the SDK's
@@ -303,6 +298,12 @@ HLE_FORCE("_ZN2nn4chat13ShowChatStartERKNS_7account3UidE", "GameChat start apple
 HLE_FORCE("_ZN2nn4chat22ShowCameraSharingGuideEv", "GameChat camera sharing guide: not shown", Result, h_chat_ShowGuide, void) { return RES_OK; }
 HLE_FORCE("_ZN2nn4chat28ShowLocalCameraConfigurationENS0_25CameraImageProcessingModeE", "GameChat camera configuration applet: not shown", Result, h_chat_ShowCamCfg, int mode) { (void)mode; return RES_OK; }
 HLE_FORCE("_ZN2nn4chat44GetCameraImageProcessingModeForVirtualCameraEv", "GameChat camera image processing mode: the default", int, h_chat_CamMode, void) { return 0; }
+// Animal Crossing: New Horizons (Switch 2) binds the local camera's mode event at boot (sdk+0x631f48 read the null service object, from main+0x16ab0d8).
+// CameraImageProcessingMode is a 1-byte enum (SDK 20 / 21 IPC clients store it with strb).
+HLE_FORCE("_ZN2nn4chat50AttachToLocalCameraImageProcessingModeChangedEventEPNS_2os11SystemEventE", "GameChat local camera mode event: bound, never signaled (no camera)", Result, h_chat_CamModeEvent,
+          void *ev) { hle_bind_system_event(ev, 0); return RES_OK; }
+HLE_FORCE("_ZN2nn4chat33GetLocalCameraImageProcessingModeEPNS0_25CameraImageProcessingModeE", "GameChat local camera image processing mode: the default", Result, h_chat_LocalCamMode,
+          uint8_t *mode) { if (mode) *mode = 0; return RES_OK; }
 HLE_FORCE("_ZN2nn4chat22GetRealtimeAudioLevelsEPNS0_10AudioLevelEiPKNS_7account23NetworkServiceAccountIdEi", "GameChat members' audio levels: no members, none written", int, h_chat_AudioLevels,
           void *levels, int n, const void *ids, int nids) { (void)levels; (void)n; (void)ids; (void)nids; return 0; }
 HLE_FORCE("_ZN2nn4chat23InitializeVirtualCameraEPNS0_17VirtualCameraTypeE", "GameChat virtual camera: nothing to show it to", Result, h_chat_VcamInit, void *cam) { (void)cam; return RES_OK; }
@@ -328,3 +329,14 @@ HLE_FORCE("_ZN2nn4chat28RequestNextRemoteCameraImageEPNS_2gs16NativeSyncHandleEP
           Result, h_chat_RemoteNext, void *sync, void *type, int i, void *sync2, const void *id) { (void)sync; (void)type; (void)i; (void)sync2; (void)id; return RES_FAIL; }
 HLE_FORCE("_ZN2nn4chat46BeginFullScreenWithLocalCameraAvailableSectionEb", "GameChat full-screen section begun: no chat to tell", Result, h_chat_FullBegin, unsigned on) { (void)on; return RES_OK; }
 HLE_FORCE("_ZN2nn4chat44EndFullScreenWithLocalCameraAvailableSectionEv", "GameChat full-screen section ended", void, h_chat_FullEnd, void) {}
+// Super Mario Party Jamboree's Switch 2 program binds the zoom event at boot (sdk+0x639208 read the null service object, from main+0x237060)
+static _Atomic float g_chat_zoom = 1.0f;
+HLE_FORCE("_ZN2nn4chat48AttachToLocalCameraZoomMagnificationChangedEventEPNS_2os11SystemEventE", "GameChat local camera zoom event: bound, never signaled (no camera)", Result, h_chat_ZoomEvent,
+          void *ev) { hle_bind_system_event(ev, 0); return RES_OK; }
+HLE_FORCE("_ZN2nn4chat31GetLocalCameraZoomMagnificationEv", "GameChat local camera zoom: what the game last set (1.0 at start)", float, h_chat_GetZoom, void) { return g_chat_zoom; }
+HLE_FORCE("_ZN2nn4chat31SetLocalCameraZoomMagnificationEf", "GameChat local camera zoom: kept for the getter (no camera)", Result, h_chat_SetZoom, float z) { g_chat_zoom = z; return RES_OK; }
+HLE_FORCE("_ZN2nn4chat21ShowCameraPlaySupportENS0_25CameraImageProcessingModeEb", "GameChat camera play support applet: not shown", Result, h_chat_ShowPlay, int mode, unsigned b) { (void)mode; (void)b; return RES_OK; }
+HLE_FORCE("_ZN2nn4chat15ReadAudioStreamEPmPvmRKNS_7account23NetworkServiceAccountIdE", "GameChat member audio stream: no members, nothing read", Result, h_chat_ReadAudio,
+          size_t *out, void *buf, size_t n, const void *id) { (void)buf; (void)n; (void)id; if (out) *out = 0; return RES_OK; }
+HLE_FORCE("_ZN2nn4chat24StopAudioStreamRecordingERKNS_7account23NetworkServiceAccountIdE", "GameChat member audio recording stopped (no members)", void, h_chat_StopAudio, const void *id) { (void)id; }
+HLE_FORCE("_ZN2nn4chat28DestroyAudioStreamWorkBufferEv", "GameChat audio stream work buffer: none to release", void, h_chat_AudioBufEnd, void) {}

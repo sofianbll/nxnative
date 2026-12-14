@@ -11,6 +11,8 @@ enum {
     // Joy-Con rail buttons (NpadButton 24..27). For whole controllers, use RSL/RSR to request SL/SR on the single Joy-Con shown to the game.
     DM_BTN_LSL = 1u << 24, DM_BTN_LSR = 1u << 25, DM_BTN_RSL = 1u << 26, DM_BTN_RSR = 1u << 27,
 };
+#define DM_BTN_GL    (1ull << 61)   // not an NpadButton: Switch 2 GL back button, assigned via DM_PAD_MAP (input_map.h); never reaches the game's buttons directly
+#define DM_BTN_GR    (1ull << 62)   // not an NpadButton: Switch 2 GR back button, assigned via DM_PAD_MAP (input_map.h); never reaches the game's buttons directly
 #define DM_BTN_SHAKE (1ull << 63)   // not an NpadButton: the controller is shaken while set (its six-axis sensor, hle_hid.c); never reaches the game's buttons
 #define DM_STICK_MAX 32767
 void dm_input_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry);

@@ -48,6 +48,8 @@ class HostMSL(unittest.TestCase):
             if '--show-sdk-path' in args:
                 print(os.environ['TEST_METAL_SDK'])
             elif '--version' in args:
+                if os.environ.get('TEST_POISONED_CACHE') and '--kill-cache' not in args:
+                    sys.exit(1)
                 version = os.environ['TEST_METAL_VERSION']
                 if not version: sys.exit(1)
                 print(version)
@@ -105,6 +107,12 @@ class HostMSL(unittest.TestCase):
         self.assertIn('#define HOST_MSL_COMPILER "none"', self.header.read_text())
         self.assertEqual(self.compiles(), [])
         self.env['TEST_METAL_VERSION'] = 'Metal test compiler 1'
+
+    def test_poisoned_xcrun_cache_recovers_with_kill_cache(self):
+        self.env['TEST_POISONED_CACHE'] = '1'
+        self.make()
+        self.assertIn('#define HOST_MSL_COMPILER "Metal test compiler 1"', self.header.read_text())
+        self.assertEqual(len(self.compiles()), 1)
         self.make()
         self.assertEqual(len(self.compiles()), 1)
         self.assertNotIn('#define HOST_MSL_COMPILER "none"', self.header.read_text())
@@ -199,7 +207,7 @@ class HostMSL(unittest.TestCase):
                 builds.append(cmd)
                 built = self.root / f'dm/host/gen/{GAME}/dmhost'; built.parent.mkdir(parents=True, exist_ok=True); built.write_bytes(b'host executable')
             else:
-                self.assertIn('host_msl', cmd)
+                self.assertIn('host_headers', cmd)
                 p = real_run(['make', '-s', f'GAME={GAME}', 'host_msl', *[a for a in cmd if a.startswith('PYTHON=')]], cwd=cwd, env=env, capture_output=True, text=True)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
@@ -220,7 +228,7 @@ class HostMSL(unittest.TestCase):
             self.assertEqual(len(builds), 3)
 
         self.assertTrue(any('-n' in cmd for cmd in makes), 'the dry run must use the same interpreter')
-        self.assertTrue(any('host_msl' in cmd for cmd in makes), 'the generation run must use the same interpreter')
+        self.assertTrue(any('host_headers' in cmd for cmd in makes), 'the generation run must use the same interpreter')
         for cmd in makes:
             self.assertIn('PYTHON=' + sys.executable, cmd)
 
