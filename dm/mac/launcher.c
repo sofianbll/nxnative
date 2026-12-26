@@ -258,8 +258,9 @@ static int name_cmp(const void *a, const void *b) {
 
 // Packed RomFS mod folders (pack_app.py --romfs-overlay: Resources/mods/<NNN>, in priority order): layered after any DM_ROMFS_OVERLAY from the launch environment or env.txt, as dm/ios/Sources/main.m does.
 static void packed_romfs_overlays(const char *res) {
-    char dir[PATH_MAX], *names[1000]; size_t n = 0;
-    snprintf(dir, sizeof dir, "%s/mods", res);
+    char link[PATH_MAX], dir[PATH_MAX], *names[1000]; size_t n = 0;
+    snprintf(link, sizeof link, "%s/mods", res);   // a link into Mods.bundle, as msl and aoc are into theirs
+    if (!realpath(link, dir)) return;
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *e;

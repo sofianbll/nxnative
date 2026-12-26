@@ -51,7 +51,7 @@ class FrameStateLayout(unittest.TestCase):
         code = compile(ast.Module(body=adjustment, type_ignores=[]), str(source), 'exec')
         bid = bytes.fromhex('a1'*16)
         ns: dict = dict(BUILD_ID=bid.hex(), NAME=name, FAR=far, FS_MATCH=matched,
-                   KEY_PAGE_OFF=key, PATCH_OFF=patch, LIQUID_SITES=(), LEVEL5_STARTUP=None, FPS_CUTS=[],
+                   KEY_PAGE_OFF=key, PATCH_OFF=patch, LIQUID_SITES=(), LEVEL5_STARTUP=None, FPS_CUTS=[], HAS_STUB_SCRATCH=False,
                   PATCHES={'FRAME_STEP': {bid.hex(): None} if enabled else {}})
         exec(code, ns)
         return ns['PATCH_OFF']
