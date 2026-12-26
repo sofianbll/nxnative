@@ -24,7 +24,7 @@ static void fps_40(void) {
     _Alignas(8) uint8_t page[0x100] = {0};
     module_t m = {.base = page, .size = sizeof page};   // a stub in vsyncs (Tears of the Kingdom's, Breath of the Wild's)
     strcpy(m.name, "main");
-    unsetenv("DM_RENDER_SCALE"); unsetenv("DM_DYNAMIC_RESOLUTION");
+    unsetenv("DM_RENDER_SCALE"); unsetenv("DM_DYNAMIC_RESOLUTION"); unsetenv("DM_SCREEN_ASPECT");
     install_fps_state(&m);
     setenv("DM_FPS_TARGET", "40", 1); dm_fps_state_apply();
     assert(page_target(page) == 30 && page_unit(page) == 0);   // no tick stub: 30, the page stays in vsyncs

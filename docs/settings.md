@@ -126,6 +126,10 @@ iPhone, iPad and Mac. **Fit**, the default, shows the game's picture (16:9, or t
 
 Off by default. Set it before launch to silence the game's audio while keeping the game running at normal pace. `DM_AUDIO_MUTE` in `env.txt` or the launch environment takes precedence.
 
+### Picture shape
+
+Games whose profile supports it (Breath of the Wild, Animal Crossing: New Horizons). **iPhone Duo screen (1.43:1)** renders a taller picture of the Duo's own shape: the sides of 16:9 with more above and below, and the HUD at the screen's edges. **16:9** is the Switch's picture. The taller picture has about a quarter more pixels, so it runs a little slower and warmer.
+
 ### Rotation
 
 iPhone and iPad. **Automatic**, the default, turns with the device as before: landscape either way on an iPhone, any way on an iPad. **Landscape** stays in landscape, either way up. **Portrait** stays upright, with the picture above the touch controls (or centred when a controller is connected). The screen turns as soon as you pick it, on the settings screen or in the in-game menu.
