@@ -1207,7 +1207,7 @@ def build_job_steps(
         return steps
 
     if job == 'build':
-        steps = [Step('Metal compiler check', [sys.executable, 'dm/gfx/tools/own_compilers.py', '--check-metal'])]
+        steps = [Step('Metal compiler lock check', [sys.executable, 'dm/gfx/tools/own_compilers.py', '--check-metal'])]
         for g in profiles:
             steps.append(Step(f'Build Mac dmhost ({g})', ['make', '-C', 'dm/host', f'GAME={g}', j, *ccache_args, 'dmhost'], env=cc_env))
         if scope.gfx_tests:
