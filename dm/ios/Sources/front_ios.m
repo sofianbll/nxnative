@@ -165,16 +165,6 @@ static void launcher_done(void) { [g_root startGame]; }
     front_hud_env();   // apply the Play selection before the device check and game view (GitHub issue #840)
     const char *dev = front_ios_device_check();
     if (dev) { dm_session_events_end_boot_failed(); [self showHint:[NSString stringWithFormat:@"This device is not supported.\n%s", dev]]; return; }   // the host does not start
-    {   // Picture shape "auto" (the launcher's Match screen): the app window's own shape when it is taller than 16:9 (an iPad's 4:3, an unfolded iPhone Duo's 1.43:1; loader.c
-        // takes 1.3 to 1.77), else 16:9. The window's, not the screen's: on an iPad under Stage Manager or Split View the app does not fill the screen. Resolved here, before the
-        // host writes the state page (main.c dm_fps_state_apply)
-        const char *a = getenv("DM_SCREEN_ASPECT");
-        if (a && !strcmp(a, "auto")) {
-            CGSize sz = self.view.window ? self.view.window.bounds.size : UIScreen.mainScreen.bounds.size; double r = MAX(sz.width, sz.height) / MAX(MIN(sz.width, sz.height), 1);
-            char v[16]; if (r >= 1.3 && r < 1.77) snprintf(v, sizeof v, "%.3f", r); else strcpy(v, "0");
-            setenv("DM_SCREEN_ASPECT", v, 1); LOG("front end: picture shape auto: window %.0fx%.0f points (%.3f:1) → DM_SCREEN_ASPECT=%s", sz.width, sz.height, r, v);
-        }
-    }
     dm_rotation_set(NULL);   // the launcher's pick (Play put it in the environment), a saved one with DM_LAUNCHER=0, or an env file's
     self.fill = dm_picture_fill(getenv("DM_PICTURE_FIT"));
     if (self.fill) LOG("front end: picture Fill (DM_PICTURE_FIT=fill), the 16:9 picture covers the screen in landscape and its edges are cropped");
@@ -310,7 +300,7 @@ static void tv_detach(void) {
     if (g_tv_mode_was >= 0) { dm_set_opmode(g_tv_mode_was); g_tv_mode_was = -1; dm_gamepad_opmode_changed(); }
     LOG("front end: TV disconnected, the picture is back on the phone");
 }
-void front_picture_shape(int w, int h) {   // front.h: the views take the presented picture's shape (a taller one under DM_SCREEN_ASPECT) instead of 16:9
+void front_picture_shape(int w, int h) {   // front.h: the views take the presented picture's shape (a sized vi::CreateLayer's) instead of 16:9
     if (w <= 0 || h <= 0) return;
     CGFloat a = (CGFloat)w / h;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -347,7 +337,9 @@ bool dm_setting_live(const char *env, const char *value) {
 @end
 @implementation DmTVSceneDelegate
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)o {
-    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+    UIWindowScene *ws = (UIWindowScene *)scene;
+    ws.screen.overscanCompensation = UIScreenOverscanCompensationNone;   // fill 16:9 HDMI monitors/TVs edge-to-edge instead of UIKit's default overscan downscale
+    self.window = [[UIWindow alloc] initWithWindowScene:ws];
     self.window.rootViewController = [DmTVVC new];
     self.window.hidden = NO;   // without a window iOS goes on mirroring the phone; not key, so the phone's window keeps the keyboard
     g_tv = self.window; tv_attach();
@@ -549,22 +541,64 @@ void front_program_handoff(int index, const char *name) {   // front.h; on the g
 }
 void front_run(void (*guest)(void)) { guest(); }   // Already on main.m's big-stack thread
 
+// Topmost presented view controller of the key window (nil if there is no key window).
+static UIViewController *front_ios_top_vc(void) {
+    UIViewController *vc = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
+        if ([s isKindOfClass:UIWindowScene.class])
+            for (UIWindow *w in ((UIWindowScene *)s).windows)
+                if (w.isKeyWindow) vc = w.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+
+// Present a modal alert over whatever is up on the key window, on the main thread.
+// If the top controller is mid-presentation or mid-dismissal (e.g. an animated "Save failed" notice
+// appearing or closing), wait for its transition to finish and re-query the top controller so the
+// dialog still opens cleanly instead of silently cancelling or being refused by UIKit.
+// Calls on_refused if no presenter exists or UIKit refuses presentation, so blocking callers never deadlock.
+static void front_ios_present_alert_try(int retries, bool reset_pad, UIAlertController *(^build)(void), void (^on_refused)(void)) {
+    UIViewController *vc = front_ios_top_vc();
+    if (!vc) { if (on_refused) on_refused(); return; }
+    if (vc.isBeingPresented || vc.isBeingDismissed) {
+        if (retries <= 0) { if (on_refused) on_refused(); return; }
+        id<UIViewControllerTransitionCoordinator> tc = vc.transitionCoordinator ?: vc.presentingViewController.transitionCoordinator;
+        void (^again)(void) = ^{
+            dispatch_async(dispatch_get_main_queue(), ^{
+                front_ios_present_alert_try(retries - 1, reset_pad, build, on_refused);
+            });
+        };
+        if (tc) [tc animateAlongsideTransition:nil completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) { (void)ctx; again(); }];
+        else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            front_ios_present_alert_try(retries - 1, reset_pad, build, on_refused);
+        });
+        return;
+    }
+    UIAlertController *ac = build();
+    if (reset_pad) dm_gamepad_reset();
+    [vc presentViewController:ac animated:YES completion:nil];
+    if (!ac.presentingViewController) { if (on_refused) on_refused(); }
+}
+
+static void front_ios_present_alert(bool reset_pad, UIAlertController *(^build)(void), void (^on_refused)(void)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        front_ios_present_alert_try(4, reset_pad, build, on_refused);
+    });
+}
+
 // The account applet offers only choices allowed by the host. Native actions keep
 // the choice with the player, including creation, skip and cancellation.
 int front_user_select(const front_user *users, int count, int allow_create, int allow_skip) {
     if (!g_layer) return FRONT_USER_CANCEL;
     __block int result = FRONT_USER_CANCEL;
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *vc = nil;
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class])
-            for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
-        while (vc.presentedViewController) vc = vc.presentedViewController;
-        if (!vc || vc.isBeingDismissed) { dispatch_semaphore_signal(done); return; }
+    front_ios_present_alert(true, ^UIAlertController *{
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Choose a user" message:@"Choose who will play. Each user keeps separate progress." preferredStyle:UIAlertControllerStyleAlert];
         for (int i = 0; i < count; i++) {
             int slot = users[i].slot;
-            NSString *title = [NSString stringWithFormat:@"%s (user %d)%s", users[i].nickname, slot + 1, users[i].open ? " - in use" : ""];
+            // %s reads the C string in the system encoding, not UTF-8: a Japanese nickname came out garbled. Truncated mid-character (nil), the name shows empty
+            NSString *name = [NSString stringWithUTF8String:users[i].nickname] ?: @"";
+            NSString *title = [NSString stringWithFormat:@"%@ (user %d)%s", name, slot + 1, users[i].open ? " - in use" : ""];
             [alert addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
                 (void)a; result = slot; dispatch_semaphore_signal(done);
             }]];
@@ -578,8 +612,9 @@ int front_user_select(const front_user *users, int count, int allow_create, int 
         [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
             (void)a; dispatch_semaphore_signal(done);
         }]];
-        dm_gamepad_reset();
-        [vc presentViewController:alert animated:YES completion:nil];
+        return alert;
+    }, ^{
+        dispatch_semaphore_signal(done);
     });
     dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
     return result;
@@ -593,15 +628,15 @@ int front_text_input(const char *title, const char *sub, const char *guide, cons
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     NSString *t = title && *title ? @(title) : @"", *m = [NSString stringWithFormat:@"%s%s%s", sub ? sub : "", sub && *sub && guide && *guide ? "\n" : "", guide ? guide : ""];
     NSString *init = initial ? @(initial) : @"", *ph = guide ? @(guide) : @"";
-    dispatch_async(dispatch_get_main_queue(), ^{
+    front_ios_present_alert(true, ^UIAlertController *{
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:t message:m preferredStyle:UIAlertControllerStyleAlert];
         [ac addTextFieldWithConfigurationHandler:^(UITextField *f) { f.text = init; f.placeholder = ph; }];
-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; r = 1; text = ac.textFields.firstObject.text; dispatch_semaphore_signal(done); }]];
+        UITextField *field = ac.textFields.firstObject;
+        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { (void)x; r = 1; text = field.text; dispatch_semaphore_signal(done); }]];
         [ac addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) { (void)x; dispatch_semaphore_signal(done); }]];
-        UIViewController *vc = nil;
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
-        if (!vc) { dispatch_semaphore_signal(done); return; }
-        [vc presentViewController:ac animated:YES completion:nil];
+        return ac;
+    }, ^{
+        dispatch_semaphore_signal(done);
     });
     // The guest clock keeps running meanwhile, as on the Switch (hle_swkbd.c): a freeze here as well stopped Octopath Traveler 0's frame loop for as long as the box was up and made its sound stutter
     // (4,977 ms and 2,577 ms frames, 5,181 wakeups a second). The inline keyboard freezes around its own call (hle_swkbd.c)
@@ -630,12 +665,12 @@ static void shot_flash(void) {
     [host addSubview:f];
     [UIView animateWithDuration:0.35 animations:^{ f.alpha = 0.0f; } completion:^(BOOL done) { (void)done; [f removeFromSuperview]; }];
 }
-static void shot_toast(NSString *text, int flash) {
+static void status_toast(NSString *text, NSString *symbol, int flash, int autohide) {
     UIView *host = g_root.view; if (!host) return;
     if (flash) shot_flash();
     [g_shot_toast removeFromSuperview];
     UILabel *label = [UILabel new]; label.text = text; label.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold]; label.textColor = UIColor.whiteColor;
-    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"camera.fill"]]; icon.tintColor = UIColor.whiteColor;
+    UIImageView *icon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:symbol]]; icon.tintColor = UIColor.whiteColor;
     UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[icon, label]]; row.spacing = 8; row.alignment = UIStackViewAlignmentCenter;
     row.translatesAutoresizingMaskIntoConstraints = NO;
     UIView *pill = [UIView new]; pill.backgroundColor = [UIColor colorWithWhite:0 alpha:0.7]; pill.layer.cornerRadius = 20;
@@ -648,11 +683,13 @@ static void shot_toast(NSString *text, int flash) {
         [pill.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor constant:16], [pill.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor constant:-16]]];
     g_shot_toast = pill; pill.alpha = 0.0f;
     [UIView animateWithDuration:0.2 animations:^{ pill.alpha = 1.0f; }];
+    if (!autohide) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (g_shot_toast != pill) return;
         [UIView animateWithDuration:0.3 animations:^{ pill.alpha = 0.0f; } completion:^(BOOL done) { (void)done; if (g_shot_toast == pill) { [pill removeFromSuperview]; g_shot_toast = nil; } }];
     });
 }
+static void shot_toast(NSString *text, int flash) { status_toast(text, @"camera.fill", flash, 1); }
 static void shot_toast_main(NSString *text, int flash) {
     if ([NSThread isMainThread]) { shot_toast(text, flash); return; }
     dispatch_async(dispatch_get_main_queue(), ^{ shot_toast(text, flash); });
@@ -756,20 +793,69 @@ void front_screenshot_take(void) {
     });
 }
 
+// Clean in-game quit (GameMenu.swift): when a game holds Horizon's exit lock (nn::oe::EnterExitRequestHandlingSection),
+// deliver AppletMessage 4 (ExitRequest) and wait up to Horizon's 15 s timeout for LeaveExitRequestHandlingSection so
+// buffered saves are written and committed (The Wolf Among Us Remastered, GitHub issue #4317; KINGDOM HEARTS II FINAL MIX, #4008).
+// Then flush any newly committed cloud saves and run dm_host_shutdown() for a clean pipeline archive, session event and exit.
+static _Atomic int g_quit_started;
+static _Atomic int g_quit_finishing;
+static _Atomic uint64_t g_quit_gen;
+static _Atomic uint64_t g_quit_timeout_ns = 15ull * NSEC_PER_SEC;
+static void ios_quit_finish(uint64_t gen) {
+    if (atomic_load(&g_quit_gen) != gen || atomic_exchange(&g_quit_finishing, 1)) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (!save_sync_flush(5000))
+            LOG("front end: the save did not reach the cloud before quitting; it goes at the next start");
+        dm_host_shutdown("in-game quit");
+    });
+}
+// Called on the guest thread from LeaveExitRequestHandlingSection once depth returns to 0 after message 4.
+// Never returns to the guest: matches front_mac.m quit_after_unlock so the guest cannot start a second teardown
+// while the background queue flushes cloud saves and shuts the host down.
+static _Noreturn void ios_quit_after_unlock(void) {
+    ios_quit_finish(atomic_load(&g_quit_gen));
+    for (;;) pause();
+}
+void front_ios_quit_reset_for_test(uint64_t timeout_ns) {
+    atomic_fetch_add(&g_quit_gen, 1);
+    atomic_store(&g_quit_started, 0);
+    atomic_store(&g_quit_finishing, 0);
+    atomic_store(&g_quit_timeout_ns, timeout_ns ? timeout_ns : 15ull * NSEC_PER_SEC);
+}
+void front_ios_quit(void) {
+    if (![NSThread isMainThread]) { dispatch_async(dispatch_get_main_queue(), ^{ front_ios_quit(); }); return; }
+    if (!g_layer) return;
+    if (atomic_exchange(&g_quit_started, 1)) return;
+    uint64_t gen = atomic_load(&g_quit_gen);
+    dm_gamepad_reset();
+    if (!dm_oe_request_exit(ios_quit_after_unlock)) {
+        status_toast(@"Quitting…", @"rectangle.portrait.and.arrow.right", 0, 0);
+        ios_quit_finish(gen);
+        return;
+    }
+    status_toast(@"Saving and quitting…", @"rectangle.portrait.and.arrow.right", 0, 0);
+    uint64_t wait_ns = atomic_load(&g_quit_timeout_ns);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)wait_ns),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (atomic_load(&g_quit_gen) != gen || atomic_load(&g_quit_finishing)) return;
+        LOG("[RED] oe: the game did not leave the exit request handling section within %.1f s of message 4: quitting anyway, as Horizon ends it",
+            wait_ns / 1e9);
+        ios_quit_finish(gen);
+    });
+}
+
 // Save write failed (most likely the phone's storage is full): show a notice on the main thread without blocking the game. hle_fs.c calls this when a save transaction is refused or a mount has to fall back to read-only;
 // the iOS front end used not to implement it, so there was only a log line and the player never learned that progress was not being saved
 void front_save_failed(int err) {
     LOG("front end: save data write failed errno=%d, telling the player", err);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *vc = nil;
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) if ([s isKindOfClass:UIWindowScene.class]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) vc = w.rootViewController;
-        while (vc.presentedViewController) vc = vc.presentedViewController;
-        if (!vc) { LOG("[RED] front end: no window for the save-failure alert errno=%d", err); return; }
+    front_ios_present_alert(false, ^UIAlertController *{
         NSString *m = err == ENOSPC ? @"Storage is full, so progress was not saved. Free up space and save again."
                                     : [NSString stringWithFormat:@"Saving failed (errno %d); progress was not saved.", err];
         UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Save failed" message:m preferredStyle:UIAlertControllerStyleAlert];
         [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [vc presentViewController:a animated:YES completion:nil];
+        return a;
+    }, ^{
+        LOG("[RED] front end: no window for the save-failure alert errno=%d", err);
     });
 }
 

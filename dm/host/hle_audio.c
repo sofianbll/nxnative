@@ -751,7 +751,8 @@ HLE_FORCE("_ZN2nn5audio13ListAudioOutsEPNS0_12AudioOutInfoEi", "audio output dev
     memset(info, 0, 256); strcpy(info, "DeviceOut"); return 1;
 }
 // The front of the guest AudioOut as the SDK's OpenAudioOut fills it from the service's answer: sample rate, channel count, sample format, state (+0 / +4 / +8 / +0xc, the same in SDK 8, 12, 18 and 20;
-// its GetAudioOutSampleRate / ChannelCount / SampleFormat are single loads from there); CloseAudioOut sets the state to stopped and leaves the rest. Code outside the SDK reads these fields too:
+// leave GetAudioOutSampleRate / ChannelCount / SampleFormat to the SDK, single loads even before OpenAudioOut finishes and the host has an output to look up).
+// CloseAudioOut sets the state to stopped and leaves the rest. Code outside the SDK reads these fields too:
 // middleware that checks the first word before it stops and closes its output skipped the close while the host left it zero, freed the PCM buffers and the host's consumer read freed memory (Luigi's Mansion 3, PR #109)
 static void au_info(void *g, int ch, int state) { uint32_t *f = g; f[0] = RATE; f[1] = (uint32_t)ch; f[2] = FMT_PCM16; f[3] = (uint32_t)state; }
 static void route_sync(int route, int moved);
@@ -884,20 +885,24 @@ static void au_stop_at(void *g, void *lr) {   // lr NULL: the stop inside Close,
     pthread_mutex_unlock(&g_aos_lock);
 }
 HLE_FORCE("_ZN2nn5audio12StopAudioOutEPNS0_8AudioOutE", "stop playback", void, h_au_Stop, void *g) { au_stop_at(g, dm_bigstack_caller(__builtin_return_address(0))); }
+// Return the queued buffers (and drop any staged PCM) of an output that may go on playing: its consumer must be out of the queue meanwhile. The AudioUnit keeps running and
+// a callback that comes now plays silence, as it would on the empty queue. Stopping the unit instead would let the silent sink take what the game writes next until the unit
+// called back again. Caller holds g_aos_lock.
+static bool au_flush_locked(aout *a) {
+    if (!queued_pcm_blocks(a)) return false;
+    int backend = a->backend;
+    if (backend == BK_AU) au_quiesce_device(a);
+    if (backend == BK_NULL) null_stop(a);
+    bool flushed = au_release_pending(a);
+    if (backend == BK_AU) atomic_store_explicit(&a->hold_device, 0, memory_order_release);
+    if (backend == BK_NULL) null_start(a);
+    return flushed;
+}
 // audout flushes a started output. Quiesce its consumer before returning descriptors and dropping staged PCM, then resume with the same guest playback state.
 HLE_FORCE("_ZN2nn5audio20FlushAudioOutBuffersEPNS0_8AudioOutE", "flush queued audio while playing", bool, h_au_Flush, void *g) {
     aout *a = ao(g);
     pthread_mutex_lock(&g_aos_lock);
-    bool flushed = false;
-    if (atomic_load_explicit(&a->state, memory_order_acquire) == STATE_STARTED && queued_pcm_blocks(a)) {
-        au_halt(a);
-        if (a->backend == BK_NULL) null_stop(a);
-        flushed = au_release_pending(a);
-        if (!g_paused) {
-            null_start(a);
-            au_request_start(a);
-        }
-    }
+    bool flushed = atomic_load_explicit(&a->state, memory_order_acquire) == STATE_STARTED && au_flush_locked(a);
     pthread_mutex_unlock(&g_aos_lock);
     return flushed;
 }
@@ -935,10 +940,7 @@ HLE_FORCE("_ZN2nn5audio28GetAudioOutPlayedSampleCountEPKNS0_8AudioOutE", "played
     aout *a = ao(g);
     return atomic_load_explicit(&a->played_bytes, memory_order_relaxed) / (sizeof(int16_t) * a->ch);
 }
-HLE_FORCE("_ZN2nn5audio21GetAudioOutSampleRateEPKNS0_8AudioOutE", "sample rate", int, h_au_Rate, const void *g) { (void)ao(g); return RATE; }
-HLE_FORCE("_ZN2nn5audio23GetAudioOutChannelCountEPKNS0_8AudioOutE", "channel count", int, h_au_Ch, const void *g) { return ao(g)->ch; }
 HLE_FORCE("_ZN2nn5audio15GetAudioOutNameEPKNS0_8AudioOutE", "device name; the host has only the default device", const char *, h_au_Name, const void *g) { (void)g; return "DeviceOut"; }
-HLE_FORCE("_ZN2nn5audio23GetAudioOutSampleFormatEPKNS0_8AudioOutE", "sample format; PCM16 only", int, h_au_Fmt, const void *g) { (void)ao(g); return FMT_PCM16; }
 // STEINS;GATE RE:BOOT (SDK 20) sets its movie sound's output volume right after opening it; the SDK's versions call the audout session the host never made (a null read at sdk+0x1f2314)
 HLE_FORCE("_ZN2nn5audio17SetAudioOutVolumeEPNS0_8AudioOutEf", "output volume; a gain on the samples the host plays", void, h_au_SetVol, void *g, float v) {
     if (!(v >= 0.f)) v = 0.f; uint32_t b; memcpy(&b, &v, 4); atomic_store_explicit(&ao(g)->vol, b, memory_order_relaxed);
@@ -991,6 +993,17 @@ HLE_FORCE("_ZN2nn5audio20AppendAudioOutBufferEPNS0_8AudioOutEPNS0_14AudioOutBuff
     if (ok) { audio_dump(a, b); a->q[qt & (QMAX - 1)] = b; atomic_store_explicit(&a->q_tail, qt + 1, memory_order_release); }
     pthread_mutex_unlock(&a->m);
     return ok;      // bool: false when QMAX descriptors are already in flight (pending + unreleased)
+}
+// The SDK queries its audout session. For a host output the append ring still holds every
+// descriptor until the game reclaims it, including released descriptors awaiting that call.
+HLE_FORCE("_ZN2nn5audio22ContainsAudioOutBufferEPKNS0_8AudioOutEPKNS0_14AudioOutBufferE", "whether the output still owns this descriptor", bool, h_au_Contains, const void *g, const aout_buf *b) {
+    aout *a = ao(g);
+    pthread_mutex_lock(&a->m);
+    uint32_t i = atomic_load_explicit(&a->rel_head, memory_order_relaxed);
+    uint32_t end = atomic_load_explicit(&a->q_tail, memory_order_relaxed);
+    while (i != end && a->q[i & (QMAX - 1)] != b) i++;
+    pthread_mutex_unlock(&a->m);
+    return i != end;
 }
 static aout_buf *au_pop_released(aout *a, int *more) {
     aout_buf *b = NULL;
@@ -1419,7 +1432,7 @@ HLE_FORCE("_ZN2nn5audio16StopOutputStreamEPNS0_16OutputStreamTypeE", "stop the s
 HLE_FORCE("_ZN2nn5audio17PurgeOutputStreamEPNS0_16OutputStreamTypeE", "drop the frames not yet played", void, h_os_Purge, void *g) {
     ostream *o = os_of(g);
     pthread_mutex_lock(&o->m); os_reclaim(o); pthread_mutex_unlock(&o->m);   // the released queue holds every block from here on, room for the pending ones too
-    pthread_mutex_lock(&g_aos_lock); au_release_pending(ao(o->key)); pthread_mutex_unlock(&g_aos_lock);
+    pthread_mutex_lock(&g_aos_lock); au_flush_locked(ao(o->key)); pthread_mutex_unlock(&g_aos_lock);
     pthread_mutex_lock(&o->m); os_reclaim(o); pthread_mutex_unlock(&o->m);
 }
 HLE_FORCE("_ZN2nn5audio17CloseOutputStreamEPNS0_16OutputStreamTypeE", "close the stream's output", void, h_os_Close, void *g) {

@@ -16,6 +16,12 @@
 #include "dm_input.h"
 #include <math.h>
 #include <stdio.h>
+
+// UIKit stores a frame as center + bounds, so reading back a fractional-width frame can differ from the set rect in the last bits
+static BOOL DuoRectsMatch(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) < 0.001 && fabs(a.origin.y - b.origin.y) < 0.001 &&
+           fabs(a.size.width - b.size.width) < 0.001 && fabs(a.size.height - b.size.height) < 0.001;
+}
 void front_picture_shape(int w, int h);   // front_ios.m (dm/host/front.h)
 
 static NSArray<GCController *> *gDuoHarnessControllers;
@@ -528,7 +534,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
 }
 
 - (void)testTallerPictureFillsAScreenOfItsShape {
-    // DM_SCREEN_ASPECT=1.43: the game presents 1920x1344, and an unfolded iPhone Duo's landscape view has that shape
+    // A sized vi::CreateLayer at 1920x1344 fills an unfolded iPhone Duo's matching landscape view
     CGFloat tall = 1920.0 / 1344.0;
     CGRect bounds = CGRectMake(0, 0, 1000, 700);
     DmLayout fit = dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, tall);
@@ -856,7 +862,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
     BOOL duo = [[root valueForKey:@"hingeStatus"] integerValue] != 0 || !CGRectIsNull(division);
     UIEdgeInsets insets = dm_game_safe_insets(root.view.bounds, root.view.safeAreaInsets, duo);
     DmLayout layout = dm_layout(root.view.bounds, insets, partiallyOpen, division, DM_PICTURE_16_9);
-    XCTAssertTrue(CGRectEqualToRect(game.frame, layout.game),
+    XCTAssertTrue(DuoRectsMatch(game.frame, layout.game),
                   @"The production game view must use the current scene bounds and native division region: actual %@, expected %@",
                   NSStringFromCGRect(game.frame), NSStringFromCGRect(layout.game));
     XCTAssertTrue(CGRectEqualToRect(pad.frame, root.view.bounds));
@@ -1036,7 +1042,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
                           @"The root must query UIKit's IncludeInactive option for the division boundary");
             XCTAssertFalse(region.isActive, @"This boundary case must use an inactive native division");
             XCTAssertTrue(expected.separated);
-            XCTAssertTrue(CGRectEqualToRect(game.frame, expected.game),
+            XCTAssertTrue(DuoRectsMatch(game.frame, expected.game),
                           @"An inactive but valid horizontal division should still separate the panels");
 
             hinge.status = UIHingeStatusFullyOpen;
@@ -1045,7 +1051,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
             DmLayout fullyOpen = dm_layout(view.bounds, dm_game_safe_insets(view.bounds, view.safeAreaInsets, YES), NO, region.frame, DM_PICTURE_16_9);
             XCTAssertEqual(fullyOpen.separated, view.bounds.size.height > view.bounds.size.width,
                            @"A fully-open landscape display overlays while portrait remains separated");
-            XCTAssertTrue(CGRectEqualToRect(game.frame, fullyOpen.game),
+            XCTAssertTrue(DuoRectsMatch(game.frame, fullyOpen.game),
                           @"Fully-open layout follows the stable portrait-split, landscape-overlay policy");
         } @finally {
             object_setClass(view, originalClass);
@@ -1278,6 +1284,52 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
     XCTAssertEqualWithAccuracy(input.touches[0].x, 0.997, 0.002);
     XCTAssertEqualWithAccuracy(input.touches[0].y, 0.5, 0.001);
     [self endTouches:@[rightThirdVideo] onPad:pad cancelled:NO];
+}
+
+- (void)testTouchSlidingOntoThePictureStartsThere {
+    CGRect bounds = CGRectMake(0, 0, 390, 844);
+    DmLayout layout = [self separatedLayout:bounds];
+    UIView *pad = [self padForLayout:layout bounds:bounds];
+    CGFloat midX = CGRectGetMidX(layout.game), below = CGRectGetMaxY(layout.game) + 6;
+    DuoFakeTouch *slide = [self touchAt:CGPointMake(midX, below) time:1];
+    [self beginTouches:@[slide] onPad:pad];
+    XCTAssertEqual(duo_harness_input().touch_count, 0);
+    [self moveTouch:slide to:CGPointMake(midX + 20, below) onPad:pad];
+    XCTAssertEqual(duo_harness_input().touch_count, 0, @"Still beside the picture");
+    [self moveTouch:slide to:CGPointMake(midX, CGRectGetMaxY(layout.game) - 1) onPad:pad];
+    DuoHarnessInput input = duo_harness_input();
+    XCTAssertEqual(input.touch_count, 1);
+    XCTAssertEqualWithAccuracy(input.touches[0].x, 0.5, 0.001);
+    XCTAssertGreaterThan(input.touches[0].y, 0.98);
+    [self moveTouch:slide to:CGPointMake(midX, CGRectGetMidY(layout.game)) onPad:pad];
+    XCTAssertEqualWithAccuracy(duo_harness_input().touches[0].y, 0.5, 0.001);
+    [self endTouches:@[slide] onPad:pad cancelled:NO];
+    XCTAssertEqual(duo_harness_input().touch_count, 0);
+
+    // A finger a layout change released does not come back by moving
+    DuoFakeTouch *released = [self touchAt:CGPointMake(midX, below) time:2];
+    [self beginTouches:@[released] onPad:pad];
+    dm_gamepad_arrange(pad, dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9));
+    dm_gamepad_arrange(pad, layout);
+    [self moveTouch:released to:CGPointMake(midX, CGRectGetMidY(layout.game)) onPad:pad];
+    XCTAssertEqual(duo_harness_input().touch_count, 0);
+    [self endTouches:@[released] onPad:pad cancelled:NO];
+}
+
+- (void)testLiftReportsWhereTheFingerLeft {
+    CGRect bounds = CGRectMake(0, 0, 390, 844);
+    DmLayout layout = [self separatedLayout:bounds];
+    UIView *pad = [self padForLayout:layout bounds:bounds];
+    CGFloat midY = CGRectGetMidY(layout.game);
+    DuoFakeTouch *flick = [self touchAt:CGPointMake(CGRectGetMidX(layout.game), midY) time:1];
+    [self beginTouches:@[flick] onPad:pad];
+    [self moveTouch:flick to:CGPointMake(CGRectGetMinX(layout.game) + layout.game.size.width * 0.8, midY) onPad:pad];
+    flick.point = CGPointMake(CGRectGetMaxX(layout.game) - 1, midY);   // the lift is past the last move
+    [self endTouches:@[flick] onPad:pad cancelled:NO];
+    DuoHarnessInput input = duo_harness_input();
+    XCTAssertEqual(input.touch_count, 0);
+    XCTAssertEqual(input.last_touch_count, 1);
+    XCTAssertGreaterThan(input.last_touches[0].x, 0.99);
 }
 
 - (void)testNoOpArrangePreservesHeldInputs {

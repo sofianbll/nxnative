@@ -32,8 +32,8 @@ int front_screen_settling(void);
 // Whether no part of the window is on screen (other windows over it, another Space; front_mac.m; none on iOS). Any thread
 int front_window_covered(void);
 // The shape of the picture the game presents (nvn_mtl.m present_now, present_shape: the layer's, not the crop's, w x h), called when its width / height changes: the front end
-// lays the picture out in that shape instead of 16:9, so a profile with screen_aspect under DM_SCREEN_ASPECT (1920x1344) fills a 1.43:1 screen and touches map onto the picture
-// as drawn. Before the first call the picture is 16:9. Called from the present thread; the front end switches to its main thread and does not block
+// lays the picture out in that shape instead of 16:9, so a sized vi::CreateLayer fills its aspect and touches map onto the picture as drawn. Before the first call the picture
+// is 16:9. Called from the present thread; the front end switches to its main thread and does not block
 void front_picture_shape(int w, int h);
 // HDR output (DM_HDR=1 or 2; nvn_mtl.m, HDR output). front_layer_hdr: the layer the present wants, 0 SDR (BGRA8Unorm in kCGColorSpaceSRGB, set when the layer is made and
 // whenever it leaves HDR, never left to the format's default or NULL), 1 HDR for both HDR routes (RGBA16Float, wantsExtendedDynamicRangeContent, kCGColorSpaceExtendedLinearSRGB
@@ -81,12 +81,6 @@ static inline int front_user_default_index(const front_user *users, int count, i
     for (int i = 0; i < count; i++) if (!users[i].open) return i;
     return allow_create ? count : 0;
 }
-// Error applet (hle_err.c: nn::err Show calls): the main thread shows a native dialog with title (the error code or heading) and text (the game's message, or a short fallback),
-// both valid UTF-8 taken as literal text, and blocks the calling guest thread until the player dismisses it. Returns 1 when closed, or -1 with no window / unable to present.
-// On macOS a Quit button also ends the game (like the console's Home button over an error applet, so a repeated error cannot trap the player). A front end that does not implement
-// this gets hle_err.c's weak default (-1: nothing shown, log line only)
-int front_message(const char *title, const char *text);
-
 // Early start of host loading (main.c): reading the NSO / relocation / forced takeover / prefetch start are moved to a background thread, in parallel with the front end (UIKit launch chain, Metal view);
 // the dm_main / main called afterwards waits for it to finish. For call timing and preconditions see the comments in main.c (set DM_ROMFS and the other environment variables and the cwd first; arguments identical item by item to those of the later main).
 void dm_host_preload_start(int argc, char **argv);
@@ -133,3 +127,10 @@ void dm_web_failed(const char *why);
 // again, when the player allowed notifications (else it asks on screen to open the app again); it returns when the notification is scheduled. With no DM_EXEC_OUT (an app of one program, which asks to start itself again) it asks the player on
 // screen to open the app again. The default (hle_oe.c, weak) returns at once
 void front_program_handoff(int index, const char *name);
+
+// Mac execve hand-over (oe::ExecuteProgram, oe::RestartProgram, oe::RequestToRelaunchApplication; hle_oe.c):
+// front_fullscreen_handoff reports the live window's fullscreen state for DM_FULLSCREEN in the replacement image (-1 = no window, leave DM_FULLSCREEN untouched; 0 = window; 1 = fullscreen or entering fullscreen).
+// front_before_exec cleanly leaves native fullscreen (and restores any screen_match display mode) before execve replaces the process image, so WindowServer finishes tearing down the old fullscreen Space before the new image reconnects under the same PID (GitHub issue #4485).
+// Implemented in front_mac.m (front_before_exec has a weak no-op default in hle_oe.c for unit tests). Any thread
+int front_fullscreen_handoff(void);
+void front_before_exec(void);

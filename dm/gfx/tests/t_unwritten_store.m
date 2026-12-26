@@ -14,7 +14,7 @@ static tex_t depth = {.magic=MAGIC('T','E','X',0), .serial=99502};
 static prog_t program = {.serial=99503};
 static prog_t remapped_program = {.serial=99504};
 static prog_t no_color_program = {.serial=99505};
-enum { MASKED_COLOR = 8, REMAPPED_COLOR, NO_COLOR_OUTPUT, MODE_COUNT };
+enum { MASKED_COLOR = 8, REMAPPED_COLOR, NO_COLOR_OUTPUT, READONLY_SBUFP, MODE_COUNT };
 static void seed(void) {
     MTL4RenderPassDescriptor *p=[MTL4RenderPassDescriptor new];
     p.colorAttachments[0].texture=tex_mtl(&color);
@@ -28,9 +28,8 @@ static void seed(void) {
     enc_r_end(enc_r_begin(p));
 }
 typedef struct { uint8_t color[256]; float depth[64]; uint8_t stencil[64]; uint64_t saved; double gpu_ms, wall_ms; } result;
-static result run(int enabled, int mode) {
+static result run(int mode) {
     static uint64_t frame; uint64_t started=bp_now(); mtl_set_frame(++frame);
-    g_udc=enabled;
     state_reset(); memset(&R,0,sizeof R); mtl_sub_begin(); seed();
     S.ds=(ds_st){.dt=1,.dw=mode==1||mode==7||mode==MASKED_COLOR,.df=NVN_DEPTH_FUNC_LESS,.st=mode==2,
         .sf_f=NVN_STENCIL_FUNC_ALWAYS,.sf_b=NVN_STENCIL_FUNC_ALWAYS,
@@ -64,6 +63,10 @@ static result run(int enabled, int mode) {
             alias->sh[1]->rf.color_mask=1; alias->sh[1]->rf.nb=1;
             int kinds[]={NVN_RB_IMG,NVN_RB_SBUFP,NVN_RB_SBUFU};
             alias->sh[1]->rf.b[0]=(nvn_rbind){.kind=kinds[(mode-4)%3],.rw=1}; udc_note_draw(alias, 1);
+        } else if (mode==READONLY_SBUFP) { // Read-only SBUFP (sb_ro bit set) must not force unwritten plane stores.
+            NvProg *ro=[NvProg new]; ro->sh[1]=[NvShader new];
+            ro->sh[1]->rf.color_mask=1; ro->sh[1]->rf.nb=1; ro->sh[1]->sb_ro=1u;
+            ro->sh[1]->rf.b[0]=(nvn_rbind){.kind=NVN_RB_SBUFP,.reg=0,.rw=1}; udc_note_draw(ro, 1);
         }
         rp_end();
     }
@@ -98,10 +101,7 @@ int main(int argc,char **argv) { @autoreleasepool {
     no_color->sh[1]->rf.color_known=1; serial_put(no_color_program.serial,no_color);
     for (int case_id=0;case_id<(bench?12:MODE_COUNT);case_id++) {
         int mode=bench?0:case_id;
-        result off,on;
-        if(case_id&1) { on=run(1,mode); off=run(0,mode); }
-        else { off=run(0,mode); on=run(1,mode); }
-        CHECK(!memcmp(off.color,on.color,256)&&!memcmp(off.depth,on.depth,256)&&!memcmp(off.stencil,on.stencil,64),"store-all and elided planes match byte for byte");
+        result on=run(mode);
         int good=1; for(int i=0;i<64;i++) {
             uint8_t red[4]={255,0,0,255}, black[4]={0,0,0,255};
             good &= !memcmp(on.color+4*i,mode==MASKED_COLOR||mode==NO_COLOR_OUTPUT?black:red,4);
@@ -109,12 +109,11 @@ int main(int argc,char **argv) { @autoreleasepool {
             good &= on.stencil[i]==(mode==2?0x36:mode==3?0x63:0x2d);
         }
         CHECK(good,"all 64 pixels match hand-computed color/depth/stencil");
-        CHECK(off.saved==0,"disabled control always stores");
-        static const uint8_t saved_per_pixel[MODE_COUNT]={5,1,4,[MASKED_COLOR]=5,[REMAPPED_COLOR]=5,[NO_COLOR_OUTPUT]=9};
+        static const uint8_t saved_per_pixel[MODE_COUNT]={5,1,4,[MASKED_COLOR]=5,[REMAPPED_COLOR]=5,[NO_COLOR_OUTPUT]=9,[READONLY_SBUFP]=5};
         uint64_t want=(uint64_t)width*height*repeats*saved_per_pixel[mode];
         CHECK(on.saved==want,"only provably unchanged planes skip their store");
         printf("mode %d: saved %llu bytes, expected %llu\n",mode,(unsigned long long)on.saved,(unsigned long long)want);
-        if(bench) printf("BENCH trial %d off_gpu_ms %.6f on_gpu_ms %.6f off_wall_ms %.6f on_wall_ms %.6f saved_mb %.3f\n",case_id,off.gpu_ms,on.gpu_ms,off.wall_ms,on.wall_ms,on.saved/1e6);
+        if(bench) printf("BENCH trial %d on_gpu_ms %.6f on_wall_ms %.6f saved_mb %.3f\n",case_id,on.gpu_ms,on.wall_ms,on.saved/1e6);
     }
     printf("UNWRITTEN_STORE %d checks, %d failed\n",checks,failed); return failed!=0;
 } }

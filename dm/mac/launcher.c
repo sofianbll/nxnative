@@ -14,6 +14,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <Security/Security.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -251,6 +252,36 @@ static void programs_table(const char *contents, const char *res, const char *su
     fclose(f); fclose(o); setenv("DM_PROGRAMS", out, 0);
 }
 
+static int name_cmp(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// Packed RomFS mod folders (pack_app.py --romfs-overlay: Resources/mods/<NNN>, in priority order): layered after any DM_ROMFS_OVERLAY from the launch environment or env.txt, as dm/ios/Sources/main.m does.
+static void packed_romfs_overlays(const char *res) {
+    char dir[PATH_MAX], *names[1000]; size_t n = 0;
+    snprintf(dir, sizeof dir, "%s/mods", res);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while (n < sizeof names / sizeof *names && (e = readdir(d)))
+        if (e->d_name[0] != '.' && (names[n] = strdup(e->d_name))) n++;
+    closedir(d);
+    qsort(names, n, sizeof *names, name_cmp);
+    const char *extra = getenv("DM_ROMFS_OVERLAY");
+    char *merged = extra && *extra ? strdup(extra) : NULL;
+    for (size_t i = 0; i < n; i++) {
+        char mod[PATH_MAX], *next; struct stat st;
+        int len = snprintf(mod, sizeof mod, "%s/%s", dir, names[i]);
+        if (len > 0 && (size_t)len < sizeof mod && !stat(mod, &st) && S_ISDIR(st.st_mode) && asprintf(&next, "%s%s%s", merged ? merged : "", merged ? ":" : "", mod) >= 0) {
+            free(merged); merged = next;
+            fprintf(stderr, "launcher: packed mod folder %s\n", names[i]);
+        }
+        free(names[i]);
+    }
+    if (merged) setenv("DM_ROMFS_OVERLAY", merged, 1);
+    free(merged);
+}
+
 int main(int argc, char **argv) {
     char self[PATH_MAX], exe[PATH_MAX]; uint32_t n = sizeof self;
     if (_NSGetExecutablePath(self, &n) || !realpath(self, exe)) return 1;
@@ -320,6 +351,7 @@ int main(int argc, char **argv) {
     snprintf(p, sizeof p, "%s/pso", res); if (!stat(p, &st)) setenv("DM_PSO_BUNDLE", p, 0);   // the bases of every shader pair: the first start builds none
     if (*lang) setenv("DM_LANG", lang, 0);
     setenv("DM_WINDOW", "1", 0); setenv("DM_AUDIO", "1", 0);
+    packed_romfs_overlays(res);
     programs_table(contents, res, sup);
     if (chdir(sup)) { fprintf(stderr, "[RED] launcher: cannot enter %s\n", sup); boot_failed(id); return 1; }
     char private_routes[PATH_MAX] = "";

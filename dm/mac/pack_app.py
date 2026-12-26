@@ -12,7 +12,7 @@
 # runtime refuses without entitlements, and so the app cannot be notarized. The bundle is stripped of its "._name" files first: on exFAT (an external drive for the build or the app) every
 # file's extended attributes live in such a file beside it, and codesign reads each one as a code object that is not signed, which fails the whole bundle.
 # Usage: pack_app.py <out.app> --host <dmhost> --patched <dir> --romfs <image or dir> --msl <dir> --tables <profile dir> --font <dir> --title-id <id> --name <name> [options]
-#   Reuses <out.app> while <out.app>.key matches, and otherwise each of its data bundles that still matches; writes <out.app>.partial and swaps it in at the end. Prints "step: ..." and "app: <path>[, reused (inputs unchanged)]".
+#   Reuses <out.app> while <out.app>.key matches, and otherwise each of its data bundles that still matches; writes a hidden .nxnative-<out.app>.partial beside <out.app> and swaps it in at the end. Prints "step: ..." and "app: <path>[, reused (inputs unchanged)]".
 #   A pack that fails leaves no <out.app>.key; the last one is then <out.app>.key.replaced, from which the next pack takes the data bundles of the app still in place.
 import argparse, concurrent.futures, contextlib, ctypes, errno, hashlib, json, os, plistlib, re, shutil, stat, subprocess, sys, tempfile
 from pathlib import Path
@@ -106,7 +106,7 @@ def swift_sources():   # the settings window, with shared settings and services
 
 def build_launcher(out, minos, clang, swiftc, sdk):   # launcher.c's main and the host's cloud-save / session-event code, linked by swiftc with the settings window (no Swift main: -parse-as-library)
     units = [src for src in launcher_sources() if src.suffix in ('.c', '.m')]
-    with tempfile.TemporaryDirectory(dir=out.parents[3]) as t:
+    with tempfile.TemporaryDirectory(dir=out.parents[3], prefix='.nxnative-') as t:
         objs = [Path(t) / f'{src.stem}.o' for src in units]
         for obj, src in zip(objs, units):
             extra = ['-fobjc-arc'] if src.suffix == '.m' else []
@@ -385,10 +385,19 @@ def selected_inputs(a):
     fonts = sorted(p for p in Path(a.font).glob('*.ttf') if not detritus(p.name))
     variant, services = nextendo_inputs(a)
     files = [Path(a.host)] + mods + msls + pso + tables + fonts + variant + services + ([pairs] if pairs else [])
+    host_profile = Path(a.host).with_name('game_profile.tsv')   # the universal host reads the game's profile from it (dm/host/game_profile.c)
+    if host_profile.is_file(): files.append(host_profile)
     files += [Path(p) for p in (a.env_file, a.settings, a.icon, a.control_nacp) if p]
     for p in files:
         if not p.is_file(): raise SystemExit(f'no input file at {p}')
     return mods, msls, pso, tables, pairs, fonts, variant, services, files
+
+
+def staging_path(out, suffix='.partial'):
+    """Hidden path beside out for in-progress staging (.partial) or non-APFS swap backup (.old).
+    A leading dot keeps macOS Dock's ECDirectory (NSDirectoryEnumerationSkipsHiddenFiles) from caching the staging inode as a plain folder before replace_app renames or swaps it
+    to <name>.app. The '.nxnative-' prefix avoids AppleDouble '._*' names when an app name starts with '_'."""
+    return out.with_name(f'.nxnative-{out.name}{suffix}')
 
 
 def replace_app(tmp, out):
@@ -408,8 +417,8 @@ def replace_app(tmp, out):
 def swap_by_moves(tmp, out):
     """The state RENAME_SWAP leaves, made with plain renames in out's folder: the new app at out and the old one at tmp. The old app moves aside, the new one moves in, and the old one
     takes tmp's place. A step that fails undoes the ones before it, so out is the old app again (or still) and tmp the new one. Unlike the swap this is not atomic: a process killed between
-    the first two renames leaves no app at out and the old one at <out>.old, a fixed name (as <out>.partial is) so that the next replacement clears what was left there."""
-    aside = out.with_name(out.name + '.old')
+    the first two renames leaves no app at out and the old one at staging_path(out, '.old'), a fixed hidden name (as staging_path(out) is) so that the next replacement clears what was left there."""
+    aside = staging_path(out, '.old')
     shutil.rmtree(aside, ignore_errors=True)
     out.rename(aside)
     try:
@@ -467,6 +476,14 @@ def copy_runtime(python, sources, destination):
 
 
 def pack(a):
+    staged = []   # the hidden staging folder while it holds no old app: dropped when the pack fails
+    try: pack_into(a, staged)
+    except BaseException:
+        for t in staged: shutil.rmtree(t, ignore_errors=True)
+        raise
+
+
+def pack_into(a, staged):
     out = Path(a.out).resolve()
     if out.suffix != '.app': raise SystemExit(f'the output must end in .app: {out}')
     key_file = Path(a.key).resolve() if getattr(a, 'key', None) else out.with_name(out.name + '.key')
@@ -491,6 +508,10 @@ def pack(a):
         a.game_mods = getattr(a, 'game_mods', None)
         for name in ('out', 'host', 'patched', 'romfs', 'msl', 'tables', 'font', 'aoc', 'pso', 'pso_pairs', 'env_file', 'settings', 'icon', 'html', 'control_nacp', 'game_mods', 'nextendo_services'):
             if getattr(a, name, None): setattr(a, name, str(Path(getattr(a, name)).resolve()))
+        overlays = [Path(d).resolve() for d in (getattr(a, 'romfs_overlay', None) or []) if d]
+        for d in overlays:
+            if not d.is_dir(): raise SystemExit(f'no such RomFS overlay folder: {d}')
+        a.romfs_overlay = [str(d) for d in overlays] or None
         mods, msls, pso, tables, pairs, fonts, variant, services, files = selected_inputs(a)
         gls = supplemental_gl(a.msl, a.tables) if a.msl else []
         files += gls
@@ -532,7 +553,7 @@ def pack(a):
         romfs_rows = tree(a.romfs)
         commit = source_commit()   # The reuse key and Info.plist name the same checkout snapshot.
         inputs = {'options': {k: v for k, v in vars(a).items() if k != 'key'}, 'source_commit': commit, 'files': [as_packed(file_row(p, True), last.get(str(p)), moved) if p in large else file_row(p) for p in files + sources],
-                  'trees': [(p, romfs_rows if p == a.romfs else inventory(Path(p))) for p in (a.romfs, a.aoc, a.html, a.game_mods, str(Path(a.patched) / 'codemods'), str(Path(a.romfs).parent / PROGRAM_ROMFS), *(str(x[1]) for x in programs), *(str(x[3]) for x in programs)) if p and Path(p).exists()],
+                  'trees': [(p, romfs_rows if p == a.romfs else inventory(Path(p))) for p in (a.romfs, a.aoc, a.html, a.game_mods, str(Path(a.patched) / 'codemods'), str(Path(a.romfs).parent / PROGRAM_ROMFS), *(a.romfs_overlay or []), *(str(x[1]) for x in programs), *(str(x[3]) for x in programs)) if p and Path(p).exists()],
                   'runtime_python': inventory(runtime_python) if runtime_python else None,
                   'tools': [[str(c), c.stat().st_mode, c.stat().st_size, c.stat().st_mtime_ns, c.stat().st_ctime_ns, run([c, '--version']).strip()] for c in (clang, swiftc)] + [
                             str(sdk), run(['xcrun', '--sdk', 'macosx', '--show-sdk-version']).strip(),
@@ -551,8 +572,9 @@ def pack(a):
         raise
     aside(); key_file.unlink(missing_ok=True)
     if previous is None: previous = left
-    tmp = out.with_name(out.name + '.partial')
+    tmp = staging_path(out)
     shutil.rmtree(tmp, ignore_errors=True)
+    staged.append(tmp)
     c = tmp / 'Contents'; mac, res = c / 'MacOS', c / 'Resources'; dm = res / 'dm'
     for d in (mac, dm / 'font'): d.mkdir(parents=True)
     romfs, msl, aoc = Path(a.romfs), Path(a.msl) if a.msl else None, Path(a.aoc) if a.aoc else None
@@ -621,6 +643,13 @@ def pack(a):
     place_romfs = plan_data('GameData', rtop, 'game files', romfs_rows, lambda: 0 if clone['romfs'] else tree_bytes(romfs), lambda d: copy([romfs], d, clone['romfs']))
     place_sib = plan_data('GameDataPrograms', PROGRAM_ROMFS, 'other programs\' game files', inventory(sib), lambda: 0 if clone['programs'] else tree_bytes(sib),
                           lambda d: copy([sib], d, clone['programs'])) if trees['programs'] else None
+    # --romfs-overlay: mods/<NNN> in priority order, which the launcher adds after the player's own DM_ROMFS_OVERLAY
+    overlay_clone = [can_clone(d, res) for d in overlays]
+    def fill_mods(d):
+        d.mkdir(parents=True)
+        for i, (src, c) in enumerate(zip(overlays, overlay_clone)): copy([src], d / f'{i:03d}', c)
+    place_mods = plan_data('Mods', 'mods', 'mod folders', [(i, inventory(d)) for i, d in enumerate(overlays)],
+                           lambda: sum(tree_bytes(d) for d, c in zip(overlays, overlay_clone) if not c), fill_mods) if overlays else None
     program_data = {}
     for n, prom, _, phtml, pmods, _, ptables, _ in programs:
         mods_clone, rom_clone = can_clone(pmods[0], res), can_clone(prom, res)
@@ -637,6 +666,8 @@ def pack(a):
     step(f'launcher and host ({"clones" if clone["romfs"] else "copies"} of the game files)')
     build_launcher(mac / EXE, minos, clang, swiftc, sdk)
     shutil.copy(a.host, mac / 'dmhost')   # data and mode, not the build's extended attributes (copy2 would carry them into the app)
+    host_profile = Path(a.host).with_name('game_profile.tsv')
+    if host_profile.is_file(): shutil.copyfile(host_profile, res / 'game_profile.tsv')
     copy(mods, dm, clone['mods'])
     if trees['code']: copy([code], dm / 'codemods', clone['code'])   # modules rewritten with code patches
     if variant:
@@ -656,7 +687,7 @@ def pack(a):
     if a.env_file: shutil.copyfile(a.env_file, dm / 'env.txt')
     if a.settings: shutil.copyfile(a.settings, dm / 'launcher.json')
     if a.control_nacp: shutil.copyfile(a.control_nacp, res / 'control.nacp')
-    for place in (place_msl, place_aoc, place_pso, place_romfs):
+    for place in (place_msl, place_aoc, place_pso, place_romfs, place_mods):
         if place: place()
     if a.html and Path(a.html).is_dir(): copy([Path(a.html)], res / 'html', False)   # the offline pages, beside the RomFS where the host looks for them (hle_web.c)
     if place_sib: place_sib()
@@ -689,6 +720,7 @@ def pack(a):
     step(f'signing ({"ad-hoc" if a.sign == "-" else a.sign})'); sign(tmp, a.sign, codesign, fresh)   # a new data bundle is read whole once; the app's signature then takes its hash
     had_old = out.exists()
     replace_app(tmp, out)
+    staged.clear()   # tmp is the old app from here, until the rollback below puts it back
     # The large inputs as the keys took them, each with the SHA-256 of its bytes where one is known (as_packed): the app's copy's for a clone (the RomFS image, the pipeline
     # archive's files), the library image's read above, or kept from the last record when its bundle was cloned
     sealed, packed_sources = seals(out), {}
@@ -702,6 +734,7 @@ def pack(a):
     except BaseException:
         if had_old: replace_app(tmp, out)
         else: out.rename(tmp)
+        staged.append(tmp)
         raise
     set_aside.unlink(missing_ok=True)
     shutil.rmtree(tmp, ignore_errors=True)   # the old app after a successful swap
@@ -721,6 +754,7 @@ def parse(argv):
     ap.add_argument('--runtime-python', help='bundle the NVN shader compiler with this relocatable Python installation')
     ap.add_argument('--font', required=True, help='the folder of the shared-font stand-ins (nintendo_ext.ttf)')
     ap.add_argument('--aoc', help='the DLC RomFS images or folders by index')
+    ap.add_argument('--romfs-overlay', action='append', help='mod folder(s) of game files (each a RomFS root, first wins), packed into Mods.bundle as mods/000, mods/001, ...')
     ap.add_argument('--game-mods', help='code-mod switch metadata staged by dm/tools/mods.py (Resources/dm/mods; no RomFS)')
     ap.add_argument('--nextendo-services', help='the public profile from nextendo_services.py; also packs an optional nextendo/main from --patched')
     ap.add_argument('--nextendo-client-id', help='public OAuth client ID; never an account token or client secret')

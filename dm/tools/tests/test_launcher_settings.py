@@ -189,9 +189,13 @@ class LauncherSettingsTests(unittest.TestCase):
     def test_sections_keep_the_profile_defaults(self):
         botw, wonder = build(BOTW, 'nvn'), build(WONDER, 'nvn')
         self.assertEqual([e for e, s in botw.items() if s['section'] == 'Performance'], PERFORMANCE_NVN)
-        self.assertEqual(botw['DM_PSO_MTL4']['default'], '1')   # pso_mtl4 on
-        self.assertEqual((wonder['DM_PRESENT_SNAP']['default'], wonder['DM_PSO_MTL4']['default']), ('0', '0'))
-        self.assertEqual((botw['DM_PSO_PREBUILD']['default'], botw['DM_NVN_ENC_THREAD']['default'], botw['DM_METAL_HUD']['default']), ('1', '1', '0'))   # the host's iOS defaults
+        self.assertEqual(botw['DM_PSO_MTL4']['default'], '1')
+        self.assertEqual((wonder['DM_PRESENT_SNAP']['default'], wonder['DM_PSO_MTL4']['default']), ('0', '1'))
+        self.assertEqual((botw['DM_PSO_PREBUILD']['default'], botw['DM_PSO_WARM_MAX']['default'], botw['DM_NVN_ENC_THREAD']['default'], botw['DM_METAL_HUD']['default']), ('1', '0', '1', '0'))   # the host's iOS defaults
+        self.assertEqual((botw['DM_PSO_WARM_MAX']['kind'], botw['DM_PSO_WARM_MAX']['section']), ('choice', 'Performance'))
+        self.assertEqual(botw['DM_PSO_WARM_MAX']['options'], [['0', 'No limit'], ['3000', '3000'], ['6000', '6000'], ['12000', '12000'], ['20000', '20000'], ['30000', '30000']])
+        self.assertNotIn('DM_PSO_WARM_MAX', build('0100535012974000', 'vulkan'))
+        self.assertNotIn('DM_PSO_WARM_MAX', build('010014E00DB56000', 'gl'))
         self.assertEqual(list(dict.fromkeys(s['section'] for s in botw.values())), ['Game', 'Controls', 'Performance'])
         self.assertNotIn('DM_FPS_HOLD', wonder)   # no frame step, as the Frame rate row
         self.assertIn('first start', botw['DM_PSO_PREBUILD']['note'])   # it runs once in the prepare step, before the first frame
@@ -216,18 +220,18 @@ class LauncherSettingsTests(unittest.TestCase):
         self.assertEqual(build(BOTW, 'nvn', 'ios').keys(), ios.keys())   # ios when unset
         self.assertEqual(set(ios) - set(mac), {'DM_SHOW_FPS', 'DM_TOUCH_HAPTICS', 'DM_ROTATION'})
         self.assertIn('DM_RUMBLE', mac); self.assertIn('DM_METAL_HUD', mac)
-        self.assertEqual(set(mac) - set(ios), {'DM_FULLSCREEN', 'DM_NET_VPN', 'DM_NVN_ANISO', 'DM_PAD_BACKGROUND'})
+        self.assertEqual(set(mac) - set(ios), {'DM_FULLSCREEN', 'DM_NET_VPN', 'DM_NVN_ANISO', 'DM_PAD_BACKGROUND', 'DM_WINDOW_TOP'})
         self.assertNotIn('DM_NVN_ANISO', build('0100535012974000', 'vulkan', 'mac'))
         self.assertNotIn('DM_NVN_ANISO', build('010014E00DB56000', 'gl', 'mac'))
         s = mac['DM_FULLSCREEN']
         self.assertEqual((s['kind'], s['default'], s['options'], s['level']), ('choice', '0', [['0', 'Window'], ['1', 'Fullscreen']], 'basic'))
 
     def test_defaults_follow_each_platform_host(self):
-        # nvn_mtl.m pso4_on: Mac defaults on, iOS follows the profile. nvn_rec.h rec_on: iOS on, Mac off.
-        for gid, ios_pso in ((BOTW, '1'), (WONDER, '0')):
+        # nvn_mtl.m pso4_on: on by default on both iOS and Mac. nvn_rec.h rec_on: iOS on, Mac follows the profile (enc_thread).
+        for gid in (BOTW, WONDER):
             with self.subTest(game=gid):
                 ios, mac = build(gid, 'nvn', 'ios'), build(gid, 'nvn', 'mac')
-                self.assertEqual((ios['DM_PSO_MTL4']['default'], ios['DM_NVN_ENC_THREAD']['default']), (ios_pso, '1'))
+                self.assertEqual((ios['DM_PSO_MTL4']['default'], ios['DM_NVN_ENC_THREAD']['default']), ('1', '1'))
                 self.assertEqual((mac['DM_PSO_MTL4']['default'], mac['DM_NVN_ENC_THREAD']['default']), ('1', '0'))
 
     def test_network_offers_nextendo_only_in_a_nextendo_build(self):   # build_ipa.sh DM_NEXTENDO / DM_NETWORK (the NSP script's --nextendo)
@@ -260,18 +264,6 @@ class LauncherSettingsTests(unittest.TestCase):
     def test_unknown_platform_is_rejected(self):
         with self.assertRaisesRegex(SystemExit, 'SETTINGS_PLATFORM must be ios or mac'):
             build(WONDER, 'nvn', 'mca')
-
-    def test_picture_shape_requires_the_rewriter_capability(self):
-        games = ('0400486024DEC000', BOTW, '01006F8002326000')
-        for gid in games:
-            self.assertNotIn('DM_SCREEN_ASPECT', build(gid, 'nvn'))
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'GFXAPI': 'nvn', 'SETTINGS_PLATFORM': 'ios'}):
-            (Path(tmp) / 'main.fixups.tsv').write_text('# SCREEN_ASPECT\t1\n', encoding='utf-8')
-            for gid in games:
-                with self.subTest(gid=gid):
-                    rows = settings.build(gid, tmp, Path(tmp) / 'control.nacp')['settings']
-                    shape = next(row for row in rows if row['env'] == 'DM_SCREEN_ASPECT')
-                    self.assertEqual(shape['default'], 'auto')
 
     def test_malformed_platform_defaults_are_rejected(self):
         for default in ('1|', '|0', '1|0|1'):

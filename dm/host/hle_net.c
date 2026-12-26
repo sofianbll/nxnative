@@ -45,11 +45,12 @@ HLE_FORCE("_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", "network m
 
 // ---------- BSD service: local UDP/EventFd offline (remote networking unavailable); an explicit network mode translates the guest ABI to Darwin ----------
 // Local transports are used even by offline games: RakNet sends a startup datagram to itself in Divinity: Original Sin 2. No host socket is opened. Descriptors belong to
-// this service, not Darwin's fd table, and stay small enough for games' fd_set arrays. Address/flag/error constants below are the Horizon/FreeBSD ABI (libnx's BSD service passes
-// these structures/flags unchanged; FreeBSD11 sys/socket.h and netinet/in.h). IPv4 payloads retain packet boundaries; the per-endpoint queue holds at most256 packets/1MiB.
+// this service, not Darwin's fd table. They start at EFD_BASE, above nnmusl's stdio and regular files (0..63), so the C library's close / fcntl / read / write below can tell them
+// apart (Unity 6's baselib_Socket in Chained Beasts), and stay inside 1024-bit fd_set arrays. Address and flag layouts are the Horizon/FreeBSD ABI (libnx's BSD service passes
+// them unchanged); error numbers are Horizon's Linux ones, as the network transport's. IPv4 payloads retain packet boundaries; a queue holds at most 256 packets / 1 MiB.
 // Not cut: Inet* / nnsocketInet* byte order and address text conversion (pure computation).
 // Both keep one errno (dm_net_errno). The network transport sets the Linux numbers hle_net_backend.c documents, and remote networking offline is Linux's ENETDOWN
-// too, as Horizon's BSD IPC errno reaches the game unchanged (MK8 SDK 4 detail::Socket / GetLastErrno). The local service's other numbers below are FreeBSD's.
+// too, as Horizon's BSD IPC errno reaches the game unchanged (MK8 SDK 4 detail::Socket / GetLastErrno). So are the local service's numbers below.
 #define SK_ENETDOWN 100
 // The game's errno. On Horizon nn::socket's errno is the C library's: detail::SetLastErrno and GetLastErrno write and read *__errno_location(), and code such
 // as gRPC's reads errno itself. Super Mario Bros. Wonder's gRPC sets 97 when it leaves IPv6 (main+0xb61480) and reads errno after its non-blocking connect
@@ -77,27 +78,29 @@ void dm_guest_cond_wait_ns(pthread_cond_t *c, pthread_mutex_t *m, int64_t ns);  
 // context, so a collector can pause the thread while it waits
 static int sk_idle(int64_t ms) { if (ms < 0) return dm_net_idle(); if (ms > INT64_MAX / 1000000) return sk_error(22);   /* EINVAL */ dm_guest_sleep_ns(ms * 1000000); return 0; }
 typedef struct { int32_t fd; int16_t events, revents; } sk_pollfd;
-enum { EFD_MAX = 64, SK_POLLIN = 1, SK_POLLOUT = 4, SK_POLLRDNORM = 0x40, SK_POLLWRNORM = 4, SK_POLLNVAL = 0x20,
-       SK_EBADF = 9, SK_EAGAIN = 35, SK_EINVAL = 22, SK_EMSGSIZE = 40, SK_EOPNOTSUPP = 45, SK_EADDRINUSE = 48, SK_ENOTCONN = 57,
-       SK_NONBLOCK = 0x800, SK_MSG_PEEK = 2, SK_MSG_DONTWAIT = 0x80, SK_UDP = 2, SK_EFD = 1,
+// EFD_BASE: the first descriptor of the table, which is indexed by descriptor (the slots below it stay unused); EFD_MAX: one past the last
+enum { EFD_BASE = 64, EFD_MAX = 128, SK_POLLIN = 1, SK_POLLOUT = 4, SK_POLLRDNORM = 0x40, SK_POLLWRNORM = 4, SK_POLLNVAL = 0x20,
+       SK_EBADF = 9, SK_EAGAIN = 11, SK_EINVAL = 22, SK_EDESTADDRREQ = 89, SK_EMSGSIZE = 90, SK_ENOPROTOOPT = 92, SK_EOPNOTSUPP = 95,
+       SK_EADDRINUSE = 98, SK_ENOBUFS = 105, SK_ENOTCONN = 107,
+       SK_NONBLOCK = 0x800, SK_MSG_PEEK = 2, SK_MSG_DONTWAIT = 0x80, SK_UDP = 2, SK_EFD = 1, SK_SOCK_CLOEXEC = 0x10000000, SK_SOCK_NONBLOCK = 0x20000000,
        SK_UDP_MAX = 65507, SK_QUEUE_MAX = 1024 * 1024, SK_PACKET_MAX = 256, SK_DEFAULT_BUF = 256 * 1024 };
 typedef struct sk_packet { struct sk_packet *next; uint32_t addr; uint16_t port; size_t size; uint8_t data[]; } sk_packet;
 static struct {
     uint64_t count, generation; int used, flags, fdflags;
     uint32_t addr, peer_addr; uint16_t port, peer_port;
-    int connected, shut_read, shut_write, reuse, broadcast, rcvbuf, sndbuf;
+    int connected, shut_read, shut_write, reuse, no_offload, broadcast, rcvbuf, sndbuf, ip_tos, ip_ttl, mcast_ttl, mcast_loop;
     int64_t recv_timeout, send_timeout; sk_packet *head, *tail; size_t queued; unsigned packets;
 } g_efd[EFD_MAX];
 static uint64_t g_sk_generation;
 static uint16_t g_sk_ephemeral = 49152;
 static pthread_mutex_t g_efd_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_efd_c = PTHREAD_COND_INITIALIZER;
-static int sk_used(int fd) { return fd >= 0 && fd < EFD_MAX && g_efd[fd].used; }   // with g_efd_m held
+static int sk_used(int fd) { return fd >= EFD_BASE && fd < EFD_MAX && g_efd[fd].used; }   // with g_efd_m held
 static int efd_used(int fd) { return sk_used(fd) && g_efd[fd].used == SK_EFD; }
 static int sk_new_locked(int kind) {
-    for (int i = 0; i < EFD_MAX; i++) if (!g_efd[i].used) {
+    for (int i = EFD_BASE; i < EFD_MAX; i++) if (!g_efd[i].used) {
         memset(&g_efd[i], 0, sizeof g_efd[i]); g_efd[i].used = kind; g_efd[i].generation = ++g_sk_generation;
-        g_efd[i].rcvbuf = g_efd[i].sndbuf = SK_DEFAULT_BUF; return i;
+        g_efd[i].rcvbuf = g_efd[i].sndbuf = SK_DEFAULT_BUF; g_efd[i].ip_ttl = 64; g_efd[i].mcast_ttl = 1; g_efd[i].mcast_loop = 1; return i;
     }
     return sk_error(24);   // EMFILE
 }
@@ -108,8 +111,15 @@ static int efd_create(uint64_t v, int flags) {
     pthread_mutex_unlock(&g_efd_m); return fd;
 }
 int dm_sk_socket(int family, int type, int protocol) {
-    if (family != 2 || type != 2 || (protocol && protocol != 17)) return sk_fail();
-    dm_host_mutex_lock(&g_efd_m); int fd = sk_new_locked(SK_UDP); pthread_mutex_unlock(&g_efd_m); return fd;
+    int base = type & 0xf; unsigned flags = (unsigned)type & ~0xfu;   // the flags sit above the type's low four bits
+    if (family != 2 || base != 2 || (protocol && protocol != 17) || (flags & ~(unsigned)(SK_SOCK_NONBLOCK | SK_SOCK_CLOEXEC))) return sk_fail();
+    dm_host_mutex_lock(&g_efd_m); int fd = sk_new_locked(SK_UDP);
+    if (fd >= 0) { g_efd[fd].flags = flags & SK_SOCK_NONBLOCK ? SK_NONBLOCK : 0; g_efd[fd].fdflags = flags & SK_SOCK_CLOEXEC ? 1 : 0; }
+    pthread_mutex_unlock(&g_efd_m); return fd;
+}
+static int sk_owns_open(int fd) {   // a descriptor of the local service, which a network mode does not use
+    if (dm_net_enabled()) return 0;
+    dm_host_mutex_lock(&g_efd_m); int used = sk_used(fd); pthread_mutex_unlock(&g_efd_m); return used;
 }
 int dm_sk_close(int fd) {
     dm_host_mutex_lock(&g_efd_m);
@@ -140,7 +150,7 @@ static int efd_write(int fd, uint64_t v) {
 static int sk_addr_read(const void *a, unsigned n, uint32_t *addr, uint16_t *port) {
     if (!a || n < 16) return sk_error(SK_EINVAL);
     const uint8_t *b = a;
-    if (b[1] != 2 || (b[0] && b[0] != 16)) return sk_error(SK_EINVAL);
+    if (b[1] != 2) return sk_error(SK_EINVAL);   // an uninitialized sin_len is ignored, as Horizon's service and the network transport do
     *port = (uint16_t)((unsigned)b[2] << 8 | b[3]);
     *addr = (uint32_t)b[4] << 24 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 8 | b[7];
     if (*addr && (*addr >> 24) != 127) return sk_fail();
@@ -153,7 +163,7 @@ static int sk_addr_write(void *a, unsigned *n, uint32_t addr, uint16_t port) {
     memcpy(a, b, *n < sizeof b ? *n : sizeof b); *n = sizeof b; return 0;
 }
 static int sk_port_free(int fd, uint32_t addr, uint16_t port) {
-    for (int i = 0; i < EFD_MAX; i++) if (i != fd && sk_udp_locked(i) && g_efd[i].port == port && (!addr || !g_efd[i].addr || addr == g_efd[i].addr)) {
+    for (int i = EFD_BASE; i < EFD_MAX; i++) if (i != fd && sk_udp_locked(i) && g_efd[i].port == port && (!addr || !g_efd[i].addr || addr == g_efd[i].addr)) {
         int both = g_efd[i].reuse & g_efd[fd].reuse;
         if (!(both & 0x200) && !((both & 4) && addr != g_efd[i].addr)) return 0;
     }
@@ -222,19 +232,36 @@ int dm_sk_setopt(int fd, int level, int option, const void *value, unsigned size
     } else if (level == 0xffff && size >= sizeof(int)) {
         int v; memcpy(&v, value, sizeof v);
         if (option == 4 || option == 0x200) { g_efd[fd].reuse &= ~option; if (v) g_efd[fd].reuse |= option; }
+        // Horizon's sockets are FreeBSD's, where SO_NO_OFFLOAD and SO_NO_DDP are plain so_options bits any socket takes. Crysis 3 Remastered's CryNetwork sets
+        // SO_NO_OFFLOAD on its two wake-up sockets at start-up (main+0x102666c) and gives up its socket manager for a null one when the call fails
+        else if (option == 0x4000 || option == 0x8000) { g_efd[fd].no_offload &= ~option; if (v) g_efd[fd].no_offload |= option; }
         else if (option == 0x20) g_efd[fd].broadcast = !!v;
         else if (option == 0x1001 || option == 0x1002) {
             if (v <= 0) r = sk_error(SK_EINVAL);
             else { if (v > SK_QUEUE_MAX) v = SK_QUEUE_MAX; if (option == 0x1001) g_efd[fd].sndbuf = v; else g_efd[fd].rcvbuf = v; }
-        } else r = sk_error(42);   // ENOPROTOOPT
-    } else r = sk_error(42);
+        } else r = sk_error(SK_ENOPROTOOPT);
+    } else if (level == 0 && (option == 3 || option == 4 || option == 10 || option == 11)) {
+        // Basic IPPROTO_IP options (IP_TOS, IP_TTL, IP_MULTICAST_TTL, IP_MULTICAST_LOOP) used by UE4 FUdpSocketBuilder on local UDP sockets
+        int v = 0, byte = option >= 10 && size == 1;
+        if (byte) v = *(const uint8_t *)value; else if (size >= sizeof v) memcpy(&v, value, sizeof v);
+        if ((!byte && size < sizeof v) || ((option == 4 || option == 10) && (v < 0 || v > 255))) r = sk_error(SK_EINVAL);
+        else if (option == 3) g_efd[fd].ip_tos = v;
+        else if (option == 4) g_efd[fd].ip_ttl = v;
+        else if (option == 10) g_efd[fd].mcast_ttl = v;
+        else g_efd[fd].mcast_loop = !!v;
+    } else r = sk_error(SK_ENOPROTOOPT);
     pthread_mutex_unlock(&g_efd_m); return r;
 }
 int dm_sk_getopt(int fd, int level, int option, void *value, unsigned *size) {
     if (!value || !size) return sk_error(SK_EINVAL);
     dm_host_mutex_lock(&g_efd_m); int r = 0, v = 0;
     if (!sk_udp_locked(fd)) r = sk_error(SK_EBADF);
-    else if (level != 0xffff) r = sk_error(42);
+    else if (level == 0 && (option == 3 || option == 4 || option == 10 || option == 11)) {
+        v = option == 3 ? g_efd[fd].ip_tos : option == 4 ? g_efd[fd].ip_ttl : option == 10 ? g_efd[fd].mcast_ttl : g_efd[fd].mcast_loop;
+        if (option >= 10 && *size == 1) { *(uint8_t *)value = (uint8_t)v; *size = 1; }
+        else if (*size < sizeof v) r = sk_error(SK_EINVAL);
+        else { memcpy(value, &v, sizeof v); *size = sizeof v; }
+    } else if (level != 0xffff) r = sk_error(SK_ENOPROTOOPT);
     else if ((option == 0x1006 || option == 0x1005) && *size >= 16) {
         int64_t ns = option == 0x1006 ? g_efd[fd].recv_timeout : g_efd[fd].send_timeout;
         int64_t tv[2] = {ns / 1000000000, ns % 1000000000 / 1000}; memcpy(value, tv, sizeof tv); *size = sizeof tv;
@@ -242,9 +269,10 @@ int dm_sk_getopt(int fd, int level, int option, void *value, unsigned *size) {
     else {
         if (option == 0x1008) v = 2; else if (option == 0x1007) v = 0; else if (option == 0x1016) v = 17;
         else if (option == 4 || option == 0x200) v = !!(g_efd[fd].reuse & option);
+        else if (option == 0x4000 || option == 0x8000) v = g_efd[fd].no_offload & option;   // FreeBSD returns the option's bit
         else if (option == 0x20) v = g_efd[fd].broadcast;
         else if (option == 0x1001) v = g_efd[fd].sndbuf; else if (option == 0x1002) v = g_efd[fd].rcvbuf;
-        else r = sk_error(42);
+        else r = sk_error(SK_ENOPROTOOPT);
         if (!r) { memcpy(value, &v, sizeof v); *size = sizeof v; }
     }
     pthread_mutex_unlock(&g_efd_m); return r;
@@ -256,13 +284,13 @@ long dm_sk_sendto(int fd, const void *data, unsigned long n, int flags, const vo
     dm_host_mutex_lock(&g_efd_m); long r = -1;
     if (!sk_udp_locked(fd)) { dm_net_set_errno(SK_EBADF); goto done; }
     if (g_efd[fd].shut_write) { dm_net_set_errno(32); goto done; }
-    if (!a) { if (!g_efd[fd].connected) { dm_net_set_errno(39); goto done; } addr = g_efd[fd].peer_addr; port = g_efd[fd].peer_port; }
+    if (!a) { if (!g_efd[fd].connected) { dm_net_set_errno(SK_EDESTADDRREQ); goto done; } addr = g_efd[fd].peer_addr; port = g_efd[fd].peer_port; }
     if (!port) { dm_net_set_errno(SK_EINVAL); goto done; }
     if (!addr) addr = 0x7f000001;
     if (!g_efd[fd].port && sk_bind_locked(fd, 0, 0)) goto done;
     uint32_t src = g_efd[fd].addr ? g_efd[fd].addr : 0x7f000001;
     int target = -1, specificity = -1;
-    for (int i = 0; i < EFD_MAX; i++) if (sk_udp_locked(i) && !g_efd[i].shut_read && g_efd[i].port == port && (!g_efd[i].addr || g_efd[i].addr == addr)) {
+    for (int i = EFD_BASE; i < EFD_MAX; i++) if (sk_udp_locked(i) && !g_efd[i].shut_read && g_efd[i].port == port && (!g_efd[i].addr || g_efd[i].addr == addr)) {
         if (g_efd[i].connected && (g_efd[i].peer_addr != src || g_efd[i].peer_port != g_efd[fd].port)) continue;
         int score = (g_efd[i].addr != 0) + 2 * g_efd[i].connected;
         if (score > specificity) { target = i; specificity = score; }
@@ -271,7 +299,7 @@ long dm_sk_sendto(int fd, const void *data, unsigned long n, int flags, const vo
         // UDP drops a datagram when the receive queue is full; the sender still succeeds, as it has no delivery acknowledgement.
         if (g_efd[i].packets < SK_PACKET_MAX && n <= (size_t)g_efd[i].rcvbuf && g_efd[i].queued <= (size_t)g_efd[i].rcvbuf - n) {
             sk_packet *p = malloc(sizeof *p + n);
-            if (!p) { dm_net_set_errno(55); goto done; }   // ENOBUFS
+            if (!p) { dm_net_set_errno(SK_ENOBUFS); goto done; }
             p->next = NULL; p->addr = src; p->port = g_efd[fd].port; p->size = n; if (n) memcpy(p->data, data, n);
             if (g_efd[i].tail) g_efd[i].tail->next = p; else g_efd[i].head = p;
             g_efd[i].tail = p; g_efd[i].queued += n; g_efd[i].packets++; pthread_cond_broadcast(&g_efd_c);
@@ -322,7 +350,7 @@ static int efd_ready(sk_pollfd *p, uint64_t n, uint64_t open, const uint64_t gen
     int ready = 0;
     for (uint64_t i = 0; i < n; i++) {
         p[i].revents = 0; int fd = p[i].fd;
-        if (fd < 0 || fd >= EFD_MAX || !(open >> fd & 1)) continue;
+        if (fd < EFD_BASE || fd >= EFD_MAX || !(open >> (fd - EFD_BASE) & 1)) continue;
         if (!sk_used(fd) || g_efd[fd].generation != generation[fd]) { p[i].revents = SK_POLLNVAL; ready++; continue; }
         if (g_efd[fd].used == SK_EFD ? g_efd[fd].count != 0 : (g_efd[fd].head != NULL || g_efd[fd].shut_read)) p[i].revents |= p[i].events & (SK_POLLIN | SK_POLLRDNORM);
         if (g_efd[fd].used == SK_EFD || !g_efd[fd].shut_write) p[i].revents |= p[i].events & (SK_POLLOUT | SK_POLLWRNORM);
@@ -335,7 +363,7 @@ int dm_sk_poll(void *fds, uint64_t n, int ms) {   // also hle_offline.c's plain 
     sk_pollfd *p = fds; uint64_t open = 0, generation[EFD_MAX] = {0};
     if (n > 1024 || (!p && n)) return sk_error(!p && n ? 14 : SK_EINVAL);   // EFAULT for a missing array
     dm_host_mutex_lock(&g_efd_m);
-    for (uint64_t i = 0; i < n; i++) if (p[i].fd >= 0 && sk_used(p[i].fd)) { open |= 1ull << p[i].fd; generation[p[i].fd] = g_efd[p[i].fd].generation; }
+    for (uint64_t i = 0; i < n; i++) if (sk_used(p[i].fd)) { open |= 1ull << (p[i].fd - EFD_BASE); generation[p[i].fd] = g_efd[p[i].fd].generation; }
     for (uint64_t i = 0; i < n; i++) p[i].revents = 0;
     if (!open) { pthread_mutex_unlock(&g_efd_m); return sk_idle(ms); }
     // Periodically return from an endless wait, as before, so guest garbage collection/shutdown can observe a thread outside the host hook.
@@ -352,7 +380,7 @@ int dm_sk_select(int nfds, uint64_t *r, uint64_t *w, uint64_t *e, const int64_t 
     uint64_t *sets[3] = {r, w, e}; static const int16_t ask[3] = {SK_POLLIN, SK_POLLOUT, 0}; sk_pollfd p[EFD_MAX]; int np = 0;
     if (nfds < 0 || (tv && (tv[0] < 0 || tv[1] < 0 || tv[1] >= 1000000))) return sk_error(SK_EINVAL);
     if (nfds > 1024) nfds = 1024;
-    for (int fd = 0; fd < nfds && fd < EFD_MAX; fd++) { int in = 0; int16_t ev = 0;
+    for (int fd = EFD_BASE; fd < nfds && fd < EFD_MAX; fd++) { int in = 0; int16_t ev = 0;
         for (int k = 0; k < 3; k++) if (sets[k] && sets[k][fd >> 6] >> (fd & 63) & 1) { in = 1; ev |= ask[k]; }
         if (in) p[np++] = (sk_pollfd){fd, ev, 0};
     }
@@ -387,10 +415,39 @@ SKF("_ZN2nn6socket8ShutdownEiNS0_14ShutdownMethodE", h_sk_Shutdown21, int s, int
 HLE_FORCE_WAIT("_ZN2nn6socket4ReadEiPvm", "socket read: local UDP/EventFd offline, the transport in a network mode", long, h_sk_Read, int s, void *b, unsigned long n) { return SKD(dm_net_recv(s, b, n, 0, NULL, NULL), dm_sk_read(s, b, n)); }
 HLE_FORCE_WAIT("_ZN2nn6socket5WriteEiPKvm", "socket write: local UDP/EventFd offline, the transport in a network mode", long, h_sk_Write, int s, const void *b, unsigned long n) { return SKD(dm_net_send(s, b, n, 0, NULL, 0), dm_sk_write(s, b, n)); }
 HLE_FORCE_WAIT("_ZN2nn6socket16GetHostEntByNameEPKc", "name resolution, offline by default", void *, h_sk_GetHostEnt21, const char *n) { return dm_net_gethostbyname(n); }
-HLE_FORCE("_ZN2nn6socket12SetAllocatorEPNS_14MemoryResourceE", "socket library allocator; no session is created, ignored", void, h_sk_SetAlloc, void *r) { (void)r; }
+// No guest BSD session needs the allocator, but the caller checks the SDK Result.
+HLE_FORCE("_ZN2nn6socket12SetAllocatorEPNS_14MemoryResourceE", "socket library allocator; no guest session", Result, h_sk_SetAlloc, void *r) { (void)r; return RES_OK; }
 // The C library's poll (SDK 21's nnmusl, Star Fox): it needs the socket state of the initialization cut above and fails with EFAULT without it, which the game's loop takes as fatal, so it goes
 // to the host's Poll too
 SKF("poll", h_libc_Poll, void *f, unsigned long n, int t) { return dm_net_guest_errno(dm_sk_poll(f, n, t)); }
+// The C library's close / fcntl / read / write consult nnmusl's own descriptor table before nn::socket, and the hooks above never fill it, so POSIX calls on a local socket failed with EBADF
+// (Unity 6's baselib_Socket / UnityTransport in Chained Beasts, main+0x1c92238). A descriptor of the local service goes to it; every other one (stdio, open() files, and all of them
+// in a network mode, whose descriptors start at 0) goes to the SDK's own function, as before. fcntl is not variadic here: AAPCS64 passes the third argument in x2
+static void *sk_orig_sym(_Atomic uintptr_t *slot, const char *name) {
+    uintptr_t p = atomic_load_explicit(slot, memory_order_acquire);
+    if (!p) { void *sym = guest_sym(name); p = sym ? (uintptr_t)sym : 1; atomic_store_explicit(slot, p, memory_order_release); }
+    return p == 1 ? NULL : (void *)p;
+}
+HLE_FORCE("close", "closes a local socket, else the SDK's own close", int, h_libc_Close, int fd) {
+    if (sk_owns_open(fd)) return (int)dm_net_guest_errno(dm_sk_close(fd));
+    static _Atomic uintptr_t orig; int (*fn)(int) = (int (*)(int))sk_orig_sym(&orig, "close");
+    return fn ? fn(fd) : (int)dm_net_guest_errno(sk_error(SK_EBADF));
+}
+HLE_FORCE("fcntl", "fcntl of a local socket, else the SDK's own fcntl", int, h_libc_Fcntl, int fd, int cmd, intptr_t arg) {
+    if (sk_owns_open(fd)) return (int)dm_net_guest_errno(dm_sk_fcntl(fd, cmd, (int)arg));
+    static _Atomic uintptr_t orig; int (*fn)(int, int, intptr_t) = (int (*)(int, int, intptr_t))sk_orig_sym(&orig, "fcntl");
+    return fn ? fn(fd, cmd, arg) : (int)dm_net_guest_errno(sk_error(SK_EBADF));
+}
+HLE_FORCE("read", "reads a local socket or EventFd, else the SDK's own read", long, h_libc_Read, int fd, void *buf, unsigned long n) {
+    if (sk_owns_open(fd)) return dm_net_guest_errno(dm_sk_read(fd, buf, n));
+    static _Atomic uintptr_t orig; long (*fn)(int, void *, unsigned long) = (long (*)(int, void *, unsigned long))sk_orig_sym(&orig, "read");
+    return fn ? fn(fd, buf, n) : dm_net_guest_errno(sk_error(SK_EBADF));
+}
+HLE_FORCE("write", "writes a local socket or EventFd, else the SDK's own write", long, h_libc_Write, int fd, const void *buf, unsigned long n) {
+    if (sk_owns_open(fd)) return dm_net_guest_errno(dm_sk_write(fd, buf, n));
+    static _Atomic uintptr_t orig; long (*fn)(int, const void *, unsigned long) = (long (*)(int, const void *, unsigned long))sk_orig_sym(&orig, "write");
+    return fn ? fn(fd, buf, n) : dm_net_guest_errno(sk_error(SK_EBADF));
+}
 // EventFd works in every mode. Offline it is the counter table above (a garbage collector of the game's own wakes its pollers, Ocarina of Time at startup). In a network mode it is a
 // descriptor of the transport's socket table (dm_net_eventfd, hle_net_backend.c), numbered with the sockets, so the transport's Poll and Select see both: gRPC polls its sockets and
 // its wakeup descriptor together (nn::npln). A blocking read waits as the host's other waits do: dm_guest_cond_wait_ns offline, the transport's bracketed host waits otherwise

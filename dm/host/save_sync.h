@@ -72,6 +72,8 @@ int save_store_acquire(const char *base);
 // (passed to save_store_release(); releasing while persistent ownership is held leaves the persistent lock intact).
 int save_store_acquire_temp(const char *base, uint64_t *token_out);
 void save_store_release(uint64_t token);
+void save_store_release_all(void);        // before an execve (hle_oe.c): the system frees the old descriptors late, and the next program locks the same store
+int save_sync_choice_used(void);          // 1 once this process's save mount evaluated a one-shot cloud:/local: DM_SAVE_SYNC_CHOICE
 
 const char *dm_save_title(void);          // the title ID the cloud file is named after (hle_fs.c, from the game's profile): for a front end in the host's process (the iPhone launcher)
 // The game's first save mount (hle_fs.c): acquires store ownership, puts back this device's save from a pull of the cloud's that did not finish (<save>.pull, whatever DM_SAVE_SYNC says),

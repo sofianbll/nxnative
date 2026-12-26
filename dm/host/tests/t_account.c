@@ -9,7 +9,8 @@ void hle_signal_system_event(void *g) { (void)g; }
 void dm_applet_enter(const char *name) { (void)name; }
 void dm_applet_leave(void) {}
 int dm_guest_as_contains(uintptr_t a) { (void)a; return 0; }
-static int waiting;
+static int waiting, has_window = 1;
+void *front_metal_layer(void) { return has_window ? (void *)1 : NULL; }
 void dm_thread_native_wait(int entering) { waiting += entering ? 1 : -1; assert(waiting >= 0); }
 static dm_net_mode_t mode = DM_NET_OFFLINE;
 dm_net_mode_t dm_net_mode(void) { return mode; }
@@ -181,6 +182,7 @@ static void child_env(const char *exe, const char *mode, const char *save, const
 }
 static void child(const char *exe, const char *mode, const char *save) { child_env(exe, mode, save, NULL); }
 int main(int argc, char **argv) {
+    unsetenv("DM_KEYS"); unsetenv("DM_CTL");
     if (argc == 3) {
         setenv("DM_SAVE", argv[2], 1);
         int n; Uid list[8], u2 = user_uid(1), out;

@@ -1178,6 +1178,10 @@ static store_lock_t *g_store_locks;
 static size_t g_store_lock_n, g_store_lock_cap;
 static uint64_t g_store_lock_next_id;
 
+// A child being spawned holds a copy of every descriptor until its exec, O_CLOEXEC or not, and close() alone leaves the lock with that copy: unlock first. Under
+// g_store_lock_mu, so a fork() sees the descriptor in the table or not at all. Never in the atfork child: the unlock would take the parent's lock away.
+static void store_lock_drop(int fd) { flock(fd, LOCK_UN); close(fd); }
+
 static void store_lock_atfork_prepare(void) { pthread_mutex_lock(&g_store_lock_mu); }
 static void store_lock_atfork_parent(void) { pthread_mutex_unlock(&g_store_lock_mu); }
 static void store_lock_atfork_child(void) {
@@ -1262,8 +1266,8 @@ static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *t
         size_t ncap = g_store_lock_cap ? g_store_lock_cap * 2 : 16;
         store_lock_t *grown = realloc(g_store_locks, ncap * sizeof *grown);
         if (!grown) {
+            store_lock_drop(fd);
             pthread_mutex_unlock(&g_store_lock_mu);
-            close(fd);
             errno = ENOMEM;
             return SS_LOCK_ERR;
         }
@@ -1310,19 +1314,24 @@ int save_store_acquire_temp(const char *base, uint64_t *token_out) {
 
 void save_store_release(uint64_t token) {
     if (!token) return;
-    int close_fd = -1;
     pthread_mutex_lock(&g_store_lock_mu);
     for (size_t i = 0; i < g_store_lock_n; i++) {
         if (g_store_locks[i].id != token) continue;
         if (g_store_locks[i].temp_refs > 0) g_store_locks[i].temp_refs--;
         if (!g_store_locks[i].persistent && g_store_locks[i].temp_refs == 0) {
-            close_fd = g_store_locks[i].fd;
+            store_lock_drop(g_store_locks[i].fd);
             g_store_locks[i] = g_store_locks[--g_store_lock_n];
         }
         break;
     }
     pthread_mutex_unlock(&g_store_lock_mu);
-    if (close_fd >= 0) close(close_fd);
+}
+
+void save_store_release_all(void) {
+    pthread_mutex_lock(&g_store_lock_mu);
+    for (size_t i = 0; i < g_store_lock_n; i++) store_lock_drop(g_store_locks[i].fd);
+    g_store_lock_n = 0;
+    pthread_mutex_unlock(&g_store_lock_mu);
 }
 
 // ---------- the host: the first mount, the sender, flushes ----------
@@ -1395,6 +1404,8 @@ static void *sender(void *arg) {
 // The first save mount: an interrupted pull put right first, whatever the sync setting (a player may have turned sync off since), before the staging folder is cleared
 // and before a sender can pack what is in place; then, with sync on, the cloud's save and this one compared. 0: this device's save may be mounted; -1: it may not
 // (an interrupted or failed pull could not be put back: what this device's save is made of stays where the journal says, and the next start tries again)
+static _Atomic int g_choice_used;   // a one-shot cloud:/local: choice is used once: hle_oe.c hands "ask" to a program this one starts afterwards
+int save_sync_choice_used(void) { return atomic_load(&g_choice_used); }
 static int mount_once(const char *save, const char *title) {
     char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32], t2[32], chosen[SS_HASH + 1];
     ss_meta mine, other; memset(&other, 0, sizeof other); kept[0] = 0;
@@ -1414,6 +1425,7 @@ static int mount_once(const char *save, const char *title) {
         atomic_store(&g_offline, 1);
         return 0;
     }
+    if (choice == CH_CLOUD || choice == CH_LOCAL) atomic_store(&g_choice_used, 1);
     SLOG("on: %s", cloud);
     snprintf(tmp, sizeof tmp, "%s.sync-tmp", save); snprintf(theirs, sizeof theirs, "%s/in.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d): off", tmp, errno); keep_start_copy(save); return 0; }   // rm_tree: what an earlier session left
@@ -1717,7 +1729,7 @@ int ss_store_conditional(const char *local, const char *cloud, const ss_cloud_id
     close(in);
     if (close(out) && !r) { r = -1; err = errno; }
     if (r) { unlink(part); errno = err; return SS_STORE_ERR; }
-    int dirfd = open(dir, O_RDONLY | O_DIRECTORY);
+    int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirfd < 0) { err = errno; unlink(part); errno = err; return SS_STORE_ERR; }
     while (flock(dirfd, LOCK_EX) < 0) {
         if (errno == EINTR) continue;
@@ -1744,6 +1756,7 @@ int ss_store_conditional(const char *local, const char *cloud, const ss_cloud_id
         } else if (errno == ENOENT) res = SS_STORE_STALE;
         else err = errno;
     }
+    flock(dirfd, LOCK_UN);
     close(dirfd);
     if (res != SS_STORE_OK) unlink(part);
     if (res == SS_STORE_ERR) errno = err;

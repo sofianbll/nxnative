@@ -20,7 +20,7 @@ static inline UIEdgeInsets dm_game_safe_insets(CGRect bounds, UIEdgeInsets inset
     return duo && bounds.size.height > bounds.size.width ? UIEdgeInsetsMake(insets.top, 0, 0, 0) : insets;
 }
 
-// The picture's width / height before the game's first present (front.h front_picture_shape gives the real one: a taller shape under DM_SCREEN_ASPECT, 1920x1344)
+// The picture's width / height before the game's first present (front.h front_picture_shape gives the layer's shape when a game sizes its vi layer)
 #define DM_PICTURE_16_9 (16.0 / 9.0)
 
 // The largest centered rectangle of the picture's shape (aspect = width / height) in b
@@ -80,6 +80,15 @@ static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, BOOL fill, CGFloa
     if (fill && !l.separated && !CGRectIsEmpty(b)) l.game = dm_aspect_fill(b, aspect);
     return l;
 }
+
+// Whether a touch at p can begin a game touch-screen contact: separated layouts restrict starts to the picture rectangle
+// so touches in the surrounding control margin do not send clamped edge touches to the game.
+static inline BOOL dm_game_touch_begins(DmLayout l, CGPoint p) {
+    return !CGRectIsEmpty(l.game) && (!l.separated || CGRectContainsPoint(l.game, p));
+}
+
+// Whether a touch that landed beside the picture and is now at p has slid onto it
+static inline BOOL dm_game_touch_enters(DmLayout l, CGPoint p) { return !CGRectIsEmpty(l.game) && CGRectContainsPoint(l.game, p); }
 
 // A point in the view as the game's touch screen sees it: normalized on the game rectangle, which with Fill is larger than the view,
 // so a touch on the visible part lands where that part of the picture is. Clamped to [0, 0.999].
