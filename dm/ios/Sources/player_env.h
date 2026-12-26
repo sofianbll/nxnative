@@ -50,9 +50,10 @@ static inline int dm_player_diagnostic_key(const char *key) {
         "DM_SW2_HOST", "DM_SW2_MOTION", "DM_SW2_MOTION_SIDE", "DM_SYSTEM_DATA_DIR",
         "DM_SYSTEM_DIR", "DM_TEMP", "DM_THERMAL_CAP", "DM_TOUCH_HAPTICS",
         "DM_TRPFD_MERGE", "DM_UE_TEXTURE_POOL", "DM_UPSCALER", "DM_USER_1_IMAGE",
-        "DM_USER_2_NAME", "DM_VRR", "DM_VSYNC_HZ", "DM_WINDOW",
-        "DM_WINDOWLESS_ROLE", "DM_WINDOW_REMEMBER", "DM_WINDOW_SIZE", "DM_WINDOW_TOP",
-        "DM_XUSB", "DM_YIELD_BACKOFF", "DM_YIELD_PRI", "DM_ZA_SHADOW_CASCADES",
+        "DM_USER_2_NAME", "DM_VARIABLE_STEP", "DM_VRR", "DM_VSYNC_HZ",
+        "DM_WINDOW", "DM_WINDOWLESS_ROLE", "DM_WINDOW_REMEMBER", "DM_WINDOW_SIZE",
+        "DM_WINDOW_TOP", "DM_XUSB", "DM_YIELD_BACKOFF", "DM_YIELD_PRI",
+        "DM_ZA_SHADOW_CASCADES",
     };
     size_t lo = 0, hi = sizeof allowed / sizeof *allowed;
     while (lo < hi) {
