@@ -67,6 +67,13 @@ int main(void) {
     h_ldn_Fini(); assert(!waits); ldn_event(NULL); assert(events[1].signals == 2 && events[2].signals == 1);
     h_ldn_Attach(storage[2]); ldn_event(NULL); assert(events[3].signals == 1 && events[1].signals == 2);
     getter_lifetime(0);getter_lifetime(1);
+    // The console radio choices: refused before Initialize and once a mode is open, accepted between them, checked in every state
+    assert(h_ldn_Restriction(1) == LDN_INVALID_STATE && h_ldn_Protocol(1) == LDN_INVALID_STATE);
+    g_ldn=calloc(1,sizeof *g_ldn);assert(g_ldn&&!pthread_mutex_init(&g_ldn->lock,NULL));g_ldn->state=LDN_INITIALIZED;
+    assert(!h_ldn_Restriction(0) && !h_ldn_Restriction(1) && h_ldn_Restriction(2) == LDN_INVALID);
+    assert(!h_ldn_Protocol(0) && !h_ldn_Protocol(4) && h_ldn_Protocol(5) == LDN_INVALID);
+    g_ldn->state=LDN_AP;assert(h_ldn_Restriction(1) == LDN_INVALID_STATE && h_ldn_Protocol(1) == LDN_INVALID_STATE);
+    pthread_mutex_destroy(&g_ldn->lock);free(g_ldn);g_ldn=NULL;
     setenv("DM_NETWORK", "offline", 1); assert(h_ldn_Init() == LDN_ERROR(22)); assert(h_ldn_State() == 0 && waits == 0);
     setenv("DM_NETWORK", "auto", 1); assert(ldn_enabled());
     puts("LDN event close/reuse, observers, concurrent getter/Finalize and offline state passed."); return 0;

@@ -53,6 +53,12 @@ HLE_FORCE_WAIT("_ZN2nn7friends16UpdateFriendInfoEPNS0_6FriendERKNS_7account3UidE
           Result, h_fr_UpdateFriendInfo, void *f, const void *uid, const uint64_t *ids, int n) { return dm_nextendo_friends_update(f,uid,ids,n); }
 HLE_FORCE("_ZN2nn7friends14GetProfileListEPNS0_12AsyncContextEPNS0_7ProfileEPKNS_7account23NetworkServiceAccountIdEi", "profile query fails (cut)",
           Result, h_fr_GetProfileListNoUid, void *ctx, void *out, const void *ids, int n) { (void)ctx; (void)out; (void)ids; (void)n; return RES_FAIL; }
+// Profile::GetProfileImageUrl calls ShimLibraryGlobal::GetSyncSession() (friend:u) in SDK 21; The Binding of Isaac: Afterbirth+ (1.7.17, nro0+0x37332c)
+// aborts via nn::diag::detail::AbortImpl on any non-zero Result and skips downloading when url->value[0] == '\0'.
+HLE_FORCE("_ZNK2nn7friends7Profile18GetProfileImageUrlEPNS0_3UrlENS0_9ImageSizeE", "profile image URL is empty offline",
+          Result, h_fr_ProfileImageUrl, const void *self, char *url, int size) {
+    (void)self; (void)size; if (url) url[0] = '\0'; return RES_OK;
+}
 HLE_FORCE("_ZN2nn7friends16UpdateFriendInfoEPNS0_6FriendEPKNS_7account23NetworkServiceAccountIdEi", "friend info update fails (cut)",
           Result, h_fr_UpdateFriendInfoNoUid, void *f, const void *ids, int n) { (void)f; (void)ids; (void)n; return RES_FAIL; }
 HLE_FORCE("_ZN2nn7friends6Friend6UpdateEv", "friend info update fails (cut)", Result, h_fr_FriendUpdate, void *self) { (void)self; return RES_FAIL; }
