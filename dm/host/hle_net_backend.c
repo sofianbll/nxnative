@@ -929,6 +929,8 @@ static void *net_hostent(const char *name, const uint32_t *addresses, size_t cou
 }
 void *dm_net_gethostbyname(const char *name) {
     if (!name) { net_error(14); return NULL; }
+    struct in_addr literal;   // offline too: World War Z waits for its embedded server until 0.0.0.0 parses (upstream 1bb632da9). No DNS query is made
+    if (!dm_net_enabled() && inet_pton(AF_INET, name, &literal) == 1) return net_hostent(name, &literal.s_addr, 1);
     void *out = NULL; dm_net_addrinfo hints = {.family = 2, .type = 1};
     if (dm_net_getaddrinfo(name, NULL, &hints, &out)) return NULL;
     uint32_t addresses[64]; size_t n = 0;

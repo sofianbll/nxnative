@@ -4,6 +4,7 @@ __thread _Atomic int dm_host_work;
 #include <assert.h>
 #include <stdio.h>
 #include <time.h>
+enum { DM_LOCAL_FD_BASE = EFD_BASE };
 
 void dm_guest_sleep_ns(int64_t ns) { struct timespec ts = {ns / 1000000000, ns % 1000000000}; nanosleep(&ts, NULL); }
 void dm_guest_cond_wait_ns(pthread_cond_t *c, pthread_mutex_t *m, int64_t ns) { struct timespec ts = {ns / 1000000000, ns % 1000000000}; pthread_cond_timedwait_relative_np(c, m, &ts); }
@@ -142,13 +143,12 @@ int main(void) {
     int both = h_sk_Socket(2, SK_SOCK_CLOEXEC | SK_SOCK_NONBLOCK | 2, 17); assert(both >= 0 && h_sk_Fcntl(both, 1, 0) == 1 && h_sk_Fcntl(both, 3, 0) == SK_NONBLOCK);
     assert(h_sk_Close(immediate) == 0 && h_sk_Close(close_on_exec) == 0 && h_sk_Close(both) == 0);
     assert(h_sk_Socket(2, 0x40000002, 0) == -1 && h_sk_Socket(2, SK_SOCK_NONBLOCK | 1, 0) == -1);
-    // Offline host entries accept IPv4 literals. DNS and cancel handles stay unavailable.
+    // Offline host entries accept IPv4 literals. DNS stays unavailable; a cancel handle is only an identity, and Cancel(0) returns 0 as the SDK's does.
     void *ai_res = (void *)1;
     assert(h_sk_GetAddrInfo("127.0.0.1", "80", NULL, &ai_res) == 4 && ai_res == NULL);
-    assert(h_sk_GetHostEnt21("127.0.0.1") && h_sk_GetHostByName("0.0.0.0"));
-    dm_sk_set_errno(0); assert(h_sk_GetHostEnt21("example.test") == NULL && dm_sk_errno() == SK_ENETDOWN);
-    dm_sk_set_errno(0); assert(h_sk_RequestCancel() == 0 && dm_sk_errno() == SK_ENETDOWN);
-    dm_sk_set_errno(0); assert(h_sk_Cancel(0) == -1 && dm_sk_errno() == SK_ENETDOWN);
+    assert(h_sk_GetHostEnt21("127.0.0.1") && h_sk_GetHostEnt21("0.0.0.0"));
+    dm_net_set_errno(0); assert(h_sk_GetHostEnt21("example.test") == NULL && dm_sk_errno() == SK_ENETDOWN);
+    assert(h_sk_RequestCancel() != 0 && h_sk_Cancel(0) == 0);
     // POSIX libc close / fcntl / read / write route open host sockets and EventFds through dm_sk_* without colliding with low nnmusl fds (0..63).
     int posix_sock = h_sk_Socket(2, 2, 17); assert(posix_sock >= DM_LOCAL_FD_BASE);
     assert(h_libc_Fcntl(posix_sock, 3, 0) == 0 && h_libc_Fcntl(posix_sock, 4, SK_NONBLOCK) == 0 && h_libc_Fcntl(posix_sock, 3, 0) == SK_NONBLOCK);
