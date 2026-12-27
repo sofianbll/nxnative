@@ -93,6 +93,13 @@ static void offset_case(unsigned offset) {
     if (!(offset%alignment)) CHECK((g_tbs_copies + g_tb2_copy)==copies,"aligned public BUFFER path performs no snapshot copies");
     P(nvnTextureFinalize)(&texture);
 }
+// Each shader owns its reflection arrays (NvShader init): copy what they hold, not the pointers, or a change here reaches the shader copied from
+static void copy_reflection(NvShader *to, const NvShader *from) {
+    nvn_refl own = to->rf; const nvn_refl *f = &from->rf;
+    require(own.b && own.bf && own.gptr && f->bf && f->gptr && f->nb <= own.b_cap && f->gptr_cap == own.gptr_cap && !own.c1 && !f->c1, "both fixture shaders own their arrays");
+    to->rf = *f; to->rf.b = own.b; to->rf.b_cap = own.b_cap; to->rf.bf = own.bf; to->rf.gptr = own.gptr;
+    memcpy(own.b, f->b, (size_t)f->nb * sizeof *own.b); *own.bf = *f->bf; memcpy(own.gptr, f->gptr, (size_t)f->gptr_cap * sizeof *own.gptr);
+}
 static void row_case(id<MTLLibrary> library) {
     NvProg *compiled = (NvProg *)serial_get(((prog_t *)&program)->serial);
     NvShader *saved = compiled->sh[5], *shader = [NvShader new]; shader->stage = 5;
@@ -100,7 +107,7 @@ static void row_case(id<MTLLibrary> library) {
     shader->fn = [library newFunctionWithName:@"sample_rows"];
     require(shader->fn != nil, "row shader exists");
     shader->ae = [shader->fn newArgumentEncoderWithBufferIndex:0]; shader->arg_len = shader->ae.encodedLength;
-    shader->rf = saved->rf; shader->rf.b[0].kind = NVN_RB_TEX; shader->rf.b[0].dtt = MTLTextureType2D; shader->rf.b[0].f1d = 1;
+    copy_reflection(shader, saved); shader->rf.b[0].kind = NVN_RB_TEX; shader->rf.b[0].dtt = MTLTextureType2D; shader->rf.b[0].f1d = 1;
     strcpy(shader->key, "feed00000000caff"); compiled->sh[5] = shader;
     uint64_t copies = g_tb2_copy;
     offset_case(4);
@@ -109,7 +116,7 @@ static void row_case(id<MTLLibrary> library) {
     edge->fn = [library newFunctionWithName:@"sample_rows_edge"];
     require(edge->fn != nil, "row-boundary shader exists");
     edge->ae = [edge->fn newArgumentEncoderWithBufferIndex:0]; edge->arg_len = edge->ae.encodedLength;
-    edge->rf = shader->rf; strcpy(edge->key, "feed00000000caf0"); compiled->sh[5] = edge;
+    copy_reflection(edge, shader); strcpy(edge->key, "feed00000000caf0"); compiled->sh[5] = edge;
     NVNtexture texture; texture_init_n(&texture, &pool, 0x80004, 16384 + COUNT);
     P(nvnCommandBufferBeginRecording)(&command);
     for (int v = 0; v < 2; v++) {
