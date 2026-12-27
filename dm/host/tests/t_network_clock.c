@@ -24,6 +24,7 @@ uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC); }
 uint64_t guest_ns(void) { return now_ns(); }
 int dm_detclock_enabled(void) { return 0; }
 __thread uint64_t dm_clock_reads;   // guest clock reads per thread (hle_os.c in the host; thr_yield reads it)
+__thread uint64_t dm_clock_ticks[4];
 module_t *module_of(const void *p) { (void)p; return NULL; }
 void dm_backtrace(uint64_t fp) { (void)fp; }
 

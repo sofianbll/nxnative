@@ -471,12 +471,12 @@ class IpaAtOffset(unittest.TestCase):
         self.assertIn('[[barycentric_coord', msl)
         self.assertNotIn('dfdx(', msl)
 
-    def test_fragcoord_xy_omits_render_scale_divide(self):   # static support_buffer sets render_scale[0] = 1.0f immutably (nvn_mtl.m)
+    def test_fragcoord_xy_keeps_render_scale_divide(self):   # the fork scales the picture itself (Legends: Z-A at 1.5x and 2x): the position stays in the game's pixels
         pos_x = (0x000ee200000e0000 | (0x70 >> 2), 0x000000ff00007326)
         msl, log = self.run_job(pos_x)
         self.assertIsNotNone(msl, log)
         self.assertIn('gl_FragCoord.x', msl)
-        self.assertNotIn('support_buffer', msl)
+        self.assertIn('support_buffer', msl)
 
 
 @unittest.skipUnless(os.environ.get('DMSH_TEST_XLATE'), 'set DMSH_TEST_XLATE to the offline translator')
@@ -855,7 +855,6 @@ class Pokopia(Translated):
         self.assertRegex(msl, r'& 16383')
         self.assertRegex(msl, r'>> 14u')
         self.assertNotIn('<< 14u', msl)   # single 1D->2D split after c26 bias/width, no repack round-trip
-        self.assertNotIn('support_buffer', msl)   # static render_scale = 1.0f omitted
         self.assertRegex(msl, r'cp_t_tcb_8\.read\(uint2\(')   # slot 0's handle, c2 word 8, as a 2D texture
         self.assertNotIn('texture1d', msl)
 

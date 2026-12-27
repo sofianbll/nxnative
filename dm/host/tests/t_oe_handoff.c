@@ -22,6 +22,8 @@ int dm_vi_docked_res(int *w, int *h) { (void)w; (void)h; return 0; }
 unsigned dm_account_pushed_users(int *active) { (void)active; return 0; }
 void dm_host_shutdown_then(const char *why, void (*then)(void *), void *arg) { (void)why; (void)then; (void)arg; }
 void save_sync_forget_exit(void) {}
+int save_sync_choice_used(void) { return 0; }
+int front_fullscreen_handoff(void) { return -1; }
 void dm_host_shutdown(const char *why) { (void)why; }
 
 static thr_t *producer, *worker;

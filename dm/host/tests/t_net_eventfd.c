@@ -5,6 +5,7 @@ __thread _Atomic int dm_host_work;
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+enum { DM_LOCAL_FD_BASE = EFD_BASE, LOCAL_FDS = EFD_MAX - EFD_BASE };   // the fork's table is indexed by descriptor: EFD_MAX is one past the last
 
 void dm_guest_sleep_ns(int64_t ns) { struct timespec ts = {ns / 1000000000, ns % 1000000000}; nanosleep(&ts, 0); }
 void dm_guest_cond_wait_ns(pthread_cond_t *c, pthread_mutex_t *m, int64_t ns) { struct timespec ts = {ns / 1000000000, ns % 1000000000}; pthread_cond_timedwait_relative_np(c, m, &ts); }
@@ -80,14 +81,14 @@ int main(void) {
     assert(h_sk_EventFdRead(fd, &v) == -1 && h_sk_GetLastError() == SK_EBADF);
 
     // The table is reused and bounded
-    int all[EFD_MAX];
-    for (int i = 0; i < EFD_MAX; i++) { all[i] = h_sk_EventFd(0, 6); assert(all[i] == DM_LOCAL_FD_BASE + i); }
+    int all[LOCAL_FDS];
+    for (int i = 0; i < LOCAL_FDS; i++) { all[i] = h_sk_EventFd(0, 6); assert(all[i] == DM_LOCAL_FD_BASE + i); }
     assert(h_sk_EventFd(0, 6) == -1 && h_sk_GetLastError() == 24);
-    for (int i = 0; i < EFD_MAX; i++) assert(h_sk_Close(all[i]) == 0);
+    for (int i = 0; i < LOCAL_FDS; i++) assert(h_sk_Close(all[i]) == 0);
 
     // What needs the network stays offline
     assert(h_nsk_Socket(2, 1, 0) == -1 && h_sk_GetLastError() == SK_ENETDOWN);
-    sk_pollfd bad = {DM_LOCAL_FD_BASE + EFD_MAX, SK_POLLIN, 0};
+    sk_pollfd bad = {EFD_MAX, SK_POLLIN, 0};
     assert(h_nsk_Poll(&bad, 1, 0) == 0 && bad.revents == 0);   // one the host never made: nothing ready, as a socket with nothing to say
     sk_pollfd none = {-1, SK_POLLIN, 0x7f};
     assert(h_nsk_Poll(&none, 1, 1) == 0 && none.revents == 0);

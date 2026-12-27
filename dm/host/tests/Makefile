@@ -873,17 +873,22 @@ ssl-sanitize: $(B)/t_ssl_asan $(B)/t_ssl_trace_asan
 	$(B)/t_ssl_trace_asan
 	$(PYTHON) test_ssl_transport.py $(B)/t_ssl_asan
 
-ROUTE_SOURCES = t_nextendo_routes.c t_net_write_stub.c ../hle_nextendo_routes.c ../hle_net_backend.c ../hle_nsd_backend.c ../hle_ssl_apple.m ../hle_nextendo_x509.c
+# The routes select a title's own root by the running game, which the host reads from game_profile.tsv
+ROUTE_GAME = $(or $(strip $(GAME)),010015100B514000)
+ROUTE_PROFILE = $(B)/nextendo_routes_$(ROUTE_GAME).tsv
+$(ROUTE_PROFILE): ../../games/$(ROUTE_GAME)/game.tsv ../../games/game.py | $(B)
+	$(PYTHON) ../../games/game.py profile $(ROUTE_GAME) $@
+ROUTE_SOURCES = t_nextendo_routes.c t_net_write_stub.c ../game_profile.c ../hle_nextendo_routes.c ../hle_net_backend.c ../hle_nsd_backend.c ../hle_ssl_apple.m ../hle_nextendo_x509.c
 ROUTE_DEPS = $(ROUTE_SOURCES) $(NET_HEADERS) ../nextendo_routes.h ../ssl_backend.h $(GAME_H) test_nextendo_routes.py test_ssl_transport.py Makefile
 $(B)/t_nextendo_routes: $(ROUTE_DEPS) | $(B)
 	$(CLANG) -O1 -g -fobjc-arc -mmacosx-version-min=14.0 -Wall -Wextra -Werror $(GINC) $(PRIVATE_PKI_FLAGS) -o $@ $(ROUTE_SOURCES) $(PRIVATE_PKI_LIB) -framework Foundation -framework Security
 $(B)/t_nextendo_routes_asan: $(ROUTE_DEPS) | $(B)
 	$(CLANG) -O1 -g -fobjc-arc -mmacosx-version-min=14.0 -Wall -Wextra -Werror $(GINC) $(PRIVATE_PKI_FLAGS) -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $(ROUTE_SOURCES) $(PRIVATE_PKI_LIB) -framework Foundation -framework Security
 .PHONY: nextendo-routes nextendo-routes-sanitize
-nextendo-routes: $(B)/t_nextendo_routes
-	$(PYTHON) test_nextendo_routes.py $(B)/t_nextendo_routes $(GAME)
-nextendo-routes-sanitize: $(B)/t_nextendo_routes_asan
-	$(PYTHON) test_nextendo_routes.py $(B)/t_nextendo_routes_asan $(GAME)
+nextendo-routes: $(B)/t_nextendo_routes $(ROUTE_PROFILE)
+	DM_GAME_PROFILE=$(ROUTE_PROFILE) $(PYTHON) test_nextendo_routes.py $(B)/t_nextendo_routes $(ROUTE_GAME)
+nextendo-routes-sanitize: $(B)/t_nextendo_routes_asan $(ROUTE_PROFILE)
+	DM_GAME_PROFILE=$(ROUTE_PROFILE) $(PYTHON) test_nextendo_routes.py $(B)/t_nextendo_routes_asan $(ROUTE_GAME)
 
 $(B)/t_nextendo_x509: t_nextendo_x509.c ../hle_nextendo_x509.c ../nextendo_x509.h | $(B)
 	$(CLANG) -O1 -g -Wall -Wextra -Werror $(PRIVATE_PKI_FLAGS) -o $@ t_nextendo_x509.c ../hle_nextendo_x509.c $(PRIVATE_PKI_LIB)
@@ -931,11 +936,11 @@ nextendo-api: $(B)/t_nextendo_api
 nextendo-api-sanitize: $(B)/t_nextendo_api_asan
 	$(B)/t_nextendo_api_asan
 
-SOCIAL_SOURCES = t_nextendo_social.m ../hle_nextendo_social_apple.m ../hle_nextendo_api_apple.m ../hle_nextendo_friends.c
+SOCIAL_SOURCES = t_nextendo_social.m ../game_profile.c ../hle_nextendo_social_apple.m ../hle_nextendo_api_apple.m ../hle_nextendo_friends.c
 $(B)/t_nextendo_social: $(SOCIAL_SOURCES) ../nextendo_social.h ../nextendo_api_apple.h | $(B)
-	$(CLANG) -O1 -g -fobjc-arc -Wall -Wextra -Werror -DDM_NEXTENDO_API_TEST -Isocial_profile -o $@ $(SOCIAL_SOURCES) -framework Foundation
+	$(CLANG) -O1 -g -fobjc-arc -Wall -Wextra -Werror -DDM_NEXTENDO_API_TEST -I.. -o $@ $(SOCIAL_SOURCES) -framework Foundation
 $(B)/t_nextendo_social_asan: $(SOCIAL_SOURCES) ../nextendo_social.h ../nextendo_api_apple.h | $(B)
-	$(CLANG) -O1 -g -fobjc-arc -Wall -Wextra -Werror -DDM_NEXTENDO_API_TEST -Isocial_profile -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $(SOCIAL_SOURCES) -framework Foundation
+	$(CLANG) -O1 -g -fobjc-arc -Wall -Wextra -Werror -DDM_NEXTENDO_API_TEST -I.. -fsanitize=address,undefined -fno-omit-frame-pointer -o $@ $(SOCIAL_SOURCES) -framework Foundation
 .PHONY: nextendo-social nextendo-social-sanitize
 nextendo-social: $(B)/t_nextendo_social
 	$(B)/t_nextendo_social

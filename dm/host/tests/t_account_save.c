@@ -22,6 +22,7 @@ void hle_signal_system_event(void *g) { (void)g; }
 void dm_applet_enter(const char *name) { (void)name; }
 void dm_applet_leave(void) {}
 void dm_thread_native_wait(int entering) { (void)entering; }
+void *front_metal_layer(void) { return (void *)1; }   // a window: the selector asks front_user_select
 int front_user_select(const front_user *users, int n, int create, int skip) {
     (void)users; (void)n; (void)skip;
     assert(selected != FRONT_USER_CREATE || create); return selected;

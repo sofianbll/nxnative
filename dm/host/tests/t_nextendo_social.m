@@ -3,6 +3,7 @@
 #include "../nextendo_api_apple.h"
 #include "../nextendo_social.h"
 #include "../net_socket.h"
+#include "../game_profile.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -49,6 +50,7 @@ static bool transport(const char *url,const char *method,const char *auth,const 
     if(data.length>capacity)return false;memcpy(output,data.bytes,data.length);*size=data.length;*status=response_status;return true;
 }
 int main(void){@autoreleasepool{
+    dm_game_t game;dm_game_default_fill(&game);game.id="0100152000022000";dm_game_set_override(&game);
     setenv("DM_NEXTENDO_ROUTES","/synthetic/public-policy.tsv",1);
     reply=@"{\"friends\":[{\"pid\":501,\"nsa\":\"abcdef0000000501\",\"name\":\"Alpha\",\"favorite\":true,\"presence\":{\"status\":2,\"app_id\":\"0100152000022000\",\"app_field\":\"AQID\"}},{\"pid\":502,\"name\":\"Beta\",\"presence\":{\"status\":1,\"app_id\":\"0100000000001000\"}},{\"pid\":503,\"name\":\"Gamma\",\"presence\":null}]}";
     dm_nextendo_api_test_transport(transport);

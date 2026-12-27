@@ -2347,6 +2347,8 @@ static void t_joy_hold_type(void) {
           "native JoyRight keeps physical X/rail/rx,ry even when Horizontal");
 
     h_hid_JoyDual(&(uint32_t){0}); h_hid_HoldType(0); dm_joy_attach(0, 0); dm_pad_players(1); h_hid_SetStyles(0xffffffffu);
+}
+
 // A single Joy-Con in a game that supports JoyDual and no single style: a JoyDual npad with only its own half connected, its own buttons (SL and SR too), stick (not rotated),
 // single motor routing, and Switch 2 JoyDual style bit preserved for Joy-Con 2s
 static void t_lone_joydual(void) {
