@@ -2272,14 +2272,14 @@ static void t_joy_hold_type(void) {
     g_mode = 1; ids((uint32_t[]){0, 1, 2, 3}, 4);
     CHECK(h_hid_GetHold() == 0, "NpadJoyHoldType defaults to 0 (Vertical)");
 
-    // Fallback KIND_PAD (e.g. Sports Resort lobby: Handheld | JoyDual only, no JoyLeft/JoyRight): 2P single right Joy-Con + poisoned g_pad_btn
+    // Fallback KIND_PAD (a game with neither JoyDual nor JoyLeft / JoyRight; JoyDual alone is t_lone_joydual): 2P single right Joy-Con + poisoned g_pad_btn
     dm_pad_players(3); dm_joy_attach(1, 2);
     dm_pad_set_player(1, DM_BTN_A, 1234, -1234, 0, 0);
-    h_hid_SetStyles(STYLE_HANDHELD | STYLE_JOYDUAL);
-    CHECK(h_hid_GetStyle(&(uint32_t){1}) == STYLE_JOYDUAL, "single right Joy-Con without JoyRight support falls back to KIND_PAD (JoyDual)");
+    h_hid_SetStyles(STYLE_HANDHELD | STYLE_FULLKEY);
+    CHECK(h_hid_GetStyle(&(uint32_t){1}) == STYLE_FULLKEY, "single right Joy-Con without JoyDual / JoyRight support falls back to KIND_PAD (FullKey)");
 
     dm_joy_set(1, 1, DM_BTN_X | DM_BTN_A | DM_BTN_R | DM_BTN_ZR | DM_BTN_PLUS | DM_BTN_RS | DM_BTN_RSR, 0, 20000);
-    NpadState st = npad_of(1, STYLE_JOYDUAL);
+    NpadState st = npad_of(1, STYLE_FULLKEY);
     CHECK((st.buttons & 0xffffull) == (DM_BTN_X | DM_BTN_A | DM_BTN_R | DM_BTN_ZR | DM_BTN_PLUS | DM_BTN_RS),
           "KIND_PAD Vertical right Joy-Con: keeps physical X/A (no sideways X->A swap) and suppresses rail");
     CHECK(st.lx == 0 && st.ly == 20000 && st.rx == 0 && st.ry == 0 && (st.buttons & (1u << 17)) && !(st.buttons & (1u << 21)),
@@ -2287,14 +2287,14 @@ static void t_joy_hold_type(void) {
 
     h_hid_HoldType(1); CHECK(h_hid_GetHold() == 1, "SetNpadJoyHoldType(1) sets Horizontal");
     dm_joy_set(1, 1, DM_BTN_X | DM_BTN_R | DM_BTN_RSL, 0, 20000);
-    st = npad_of(1, STYLE_JOYDUAL);
+    st = npad_of(1, STYLE_FULLKEY);
     CHECK((st.buttons & 0xffffull) == (DM_BTN_A | DM_BTN_R | DM_BTN_L) && !(st.buttons & DM_BTN_X),
           "KIND_PAD Horizontal right Joy-Con: physical X maps to A, RSL maps to L");
     CHECK(st.lx == 20000 && st.ly == 0 && st.rx == 0 && st.ry == 0 && (st.buttons & (1u << 18)),
           "KIND_PAD Horizontal right Joy-Con: stick (0, 20000) rotates clockwise to (20000, 0) with StickLRight");
 
     dm_joy_set(1, 1, DM_BTN_A | DM_BTN_Y | DM_BTN_B | DM_BTN_RS | DM_BTN_RSR, 20000, 0);
-    st = npad_of(1, STYLE_JOYDUAL);
+    st = npad_of(1, STYLE_FULLKEY);
     CHECK((st.buttons & 0xffffull) == (DM_BTN_B | DM_BTN_X | DM_BTN_Y | DM_BTN_LS | DM_BTN_R),
           "KIND_PAD Horizontal right Joy-Con: A->B, Y->X, B->Y, RS->LS, RSR->R");
     CHECK(st.lx == 0 && st.ly == -20000 && (st.buttons & (1u << 19)),
@@ -2303,7 +2303,7 @@ static void t_joy_hold_type(void) {
     // Switching back to Vertical immediately restores upright mapping
     h_hid_HoldType(0);
     dm_joy_set(1, 1, DM_BTN_X | DM_BTN_A, 20000, 0);
-    st = npad_of(1, STYLE_JOYDUAL);
+    st = npad_of(1, STYLE_FULLKEY);
     CHECK((st.buttons & 0xffffull) == (DM_BTN_X | DM_BTN_A) && st.lx == 20000 && st.ly == 0 && (st.buttons & (1u << 18)),
           "KIND_PAD back to Vertical: physical X/A and stick orientation restored");
     dm_pad_set_player(1, 0, 0, 0, 0, 0); dm_joy_attach(1, 0);
